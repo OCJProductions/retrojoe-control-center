@@ -2,11 +2,26 @@
 
 Assignment 001 performed read-only inventory and made no deployment or production changes. The plan below requires subsequent authorization.
 
+## v0.2.1 service readiness
+
+The release is suitable for a controlled read-only service pilot once JoeBot2's service identity, paths and ingress are approved. Permanent deployment is pending a host-level startup and reboot exercise. The interactive Windows launcher expects a logged-in user, writes data beneath its own folder and stores its token using that user's Windows encryption. Use the bundled headless Node runtime or a pinned supported service runtime for permanent hosting.
+
+| Area | Deployment contract |
+| --- | --- |
+| Persistent storage | Put the program in a versioned installation directory and set `JOE_DATA_DIR` to a dedicated local path on a fixed volume, separate from the program. Grant access to the service identity and approved administrators. Protect the SQLite database, owner key and any backups with the same access controls. |
+| Startup | Configure the approved Windows supervisor for delayed automatic startup, capped restart backoff, the installation directory as working directory and a loopback-only port reserved for RetroJoe. Inject the bot token into that process from the approved secret store, set the approved bot and server IDs, and keep `JOE_DISCORD_WRITE_MODE=disabled` for the pilot. The app verifies Discord identity and guild membership before it starts listening. |
+| Availability | Probe `GET /api/health` on loopback and verify Discord separately with the authenticated catalog and a read-only message lookup. Keep existing services and ports untouched. LAN access requires an approved HTTPS proxy, owner authentication and a test of streamed progress and cookie/origin handling. |
+| Planned shutdown | Prevent new owner work and let active jobs finish or have the owner cancel them first. Stop the dedicated process using the supervisor's tested graceful stop path. The interactive launcher also provides a protected stop operation that refuses to interrupt active deletion. |
+| Unexpected restart | SQLite retains the audit log, target IDs and outcomes. A new process reclaims a stale runtime registration after the old process exits. It marks pending targets stopped and in-flight requests uncertain. Reconcile uncertain jobs through read-only history checks. Automatic restart must never resume live deletion. |
+| Backup and rollback | Back up with SQLite's online backup API or after a clean stop, with encrypted storage and tested restore. Before an upgrade take a backup and preserve the existing release. Roll back the binary and compatible backup together, start read-only, and review interrupted jobs. |
+
+Before go-live, confirm the supervisor can start before interactive sign-in, stop the service cleanly in its real Windows context and recover after a scheduled reboot. Verify persisted data, permitted Discord reads, private access and healthy existing services after startup. Test failure backoff and recovery with fixture or mocked traffic before allowing operation on live messages.
+
 ## Verified local observations
 
 | Item | Observation |
 | --- | --- |
-| Host identity | Local machine name reports `JOEBOT2` and `ipconfig` shows the supplied private IPv4 address. |
+| Host identity | Local inspection verified the intended Windows host and its private network address. |
 | Platform | Windows registry reports Professional, display version 26H2 and build 26300. The runtime reports Windows build 26300, x64 and 32 logical processors visible to the shell. |
 | Tooling | Git for Windows 2.50.0, Node v22.17.0 and Docker CLI 29.10.2 reported versions. npm, WSL and SSH commands are present on PATH. Docker daemon, container mode and startup behavior were not verified. |
 | Storage | The C: drive exposed substantial free space at inspection. The application data directory, disk quota, ACLs, backup destination and retention remain undecided. |

@@ -21,9 +21,48 @@ Double-click [Stop RetroJoe.cmd](<Stop RetroJoe.cmd>) to stop it. If a deletion 
 
 To move an existing workspace to an extracted release on this Windows account and PC, stop RetroJoe, then copy its private `.data\retrojoe` directory into the extracted release's `.data` directory. This keeps its job history and encrypted credential. On another PC, enter the current token in local setup.
 
+### Install from the private GitHub release
+
+Sign in with an account that can access the [private v0.2.1 release](https://github.com/OCJProductions/retrojoe-control-center/releases/tag/v0.2.1). Under **Assets**, download `RetroJoe-0.2.1-win-x64.zip` and its `.sha256` file to Downloads. The package is for Windows x64 and needs a writable folder. Git, npm and a separately installed Node.js are optional for this installation.
+
+```powershell
+Set-Location (Join-Path $env:USERPROFILE 'Downloads')
+$zip = 'RetroJoe-0.2.1-win-x64.zip'
+$expected = ((Get-Content -LiteralPath ($zip + '.sha256') -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'RetroJoe ZIP checksum mismatch' }
+Unblock-File -LiteralPath $zip
+Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:LOCALAPPDATA 'RetroJoe')
+Set-Location (Join-Path $env:LOCALAPPDATA 'RetroJoe\RetroJoe-0.2.1-win-x64')
+& '.\Open RetroJoe.cmd'
+```
+
+The first-run form asks for the bot's **Discord Application ID**, **Discord Server ID** and **Current RetroJoe bot token**. Paste the current token only into the masked Windows field. Windows encrypts it for the account and PC that save it. The working database is created on first launch. To update a portable copy, stop it, extract the newer ZIP into its own version folder, and follow the workspace-copy instructions above. Keep the previous version and its database backup until the new version opens successfully.
+
+### Clone, build and update the source
+
+Use Git for Windows, a Node.js LTS release supporting Node 22.17 or later, and GitHub credentials that can access the private repository.
+
+```powershell
+git clone https://github.com/OCJProductions/retrojoe-control-center.git
+Set-Location retrojoe-control-center
+npm.cmd ci
+npm.cmd run build
+& '.\Open RetroJoe.cmd'
+```
+
+To update the clone, stop RetroJoe and run the following from the repository directory. Git keeps the ignored local workspace on disk.
+
+```powershell
+git switch main
+git pull --ff-only
+npm.cmd ci
+npm.cmd run build
+& '.\Open RetroJoe.cmd'
+```
+
 ## Sort and clean up messages
 
-Choose a channel, then search or filter by source, author, date, or attachment type. In `#notification-relay`, select **Webhook** and then **Palworld** under Author to isolate Palworld notifications. Review individual messages or a filtered selection before confirming.
+Choose a channel, then search or filter by source, author, date, or attachment type. To isolate relay notifications, select **Webhook** and choose the relevant sender under **Author**. Review individual messages or a filtered selection before confirming.
 
 To clear a channel's message history, choose **Prepare entire channel** or **Select entire channel**. RetroJoe scans the channel, selects the fixed message IDs and excludes pinned messages. Choose **Preview deletion**, check the channel and count, and type the channel name to authorize the job. The Discord channel itself stays in place. The desktop launcher scans up to 20,000 messages per view. If a channel exceeds that limit, clean it in smaller date ranges. Filtered and individual live previews remain capped at 250 messages each.
 
@@ -88,6 +127,7 @@ Generated with the built-in ImageGen tool and exported as local WebP assets.
 | [Architecture](docs/ARCHITECTURE.md) | Local implementation and future Discord integration |
 | [Security](docs/SECURITY.md) | Authentication, authorization, secrets and data handling |
 | [Deployment plan](docs/DEPLOYMENT_PLAN.md) | JoeBot2 inventory, hosting options and rollout gates |
+| [Release readiness](docs/RELEASE_READINESS.md) | Verification, original requirements and open deployment decisions |
 | [Testing strategy](docs/TESTING_STRATEGY.md) | Offline, sandbox and release verification |
 | [Roadmap](docs/ROADMAP.md) | Delivery checkpoints |
 | [Assignment 002](docs/ASSIGNMENT_002.md) | Initial local foundation scope |

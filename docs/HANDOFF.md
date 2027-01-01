@@ -8,9 +8,9 @@ David accepted the 0.1.0 fixture release after testing filters, selection, previ
 - David reports that RetroJoe belongs to his server and that Message Content, Server Members and Presence intents appeared enabled in the Developer Portal. The app checks identity, membership and the Message Content flag at startup. This release uses Bot REST and does not require member/presence event subscriptions.
 - Live read and deletion permissions were verified in the previous owner session. Future live reads depend on the current credential and Discord permissions. Developer and automated tests use fixtures or a mocked Discord transport.
 
-## Interrupted live jobs
+## Owner acceptance
 
-Use **Check Discord history** to review the original message IDs after an interrupted operation.
+David accepted the v0.2.1 live deletion workflow and automatic Discord rate-limit recovery. The earlier timeout incident is closed unless it recurs. Use **Check Discord history** from a job's **Activity Log** entry if results become uncertain. An absent result confirms a message is gone when checked. It cannot attribute the removal, and a failed lookup or lost channel access stays unchecked.
 
 ## Live owner acceptance checklist
 

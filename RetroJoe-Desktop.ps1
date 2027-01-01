@@ -1,11 +1,12 @@
 [CmdletBinding()]
-param([switch] $Stop, [switch] $Configure, [switch] $SaveOnly, [switch] $ReadOnly, [switch] $NoBrowser)
+param([switch] $Stop, [switch] $Configure, [switch] $SaveOnly, [switch] $ReadOnly, [switch] $NoBrowser,
+    [ValidateRange(1024, 65535)] [int] $Port = 4321)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $workspace = $PSScriptRoot
-$base = 'http://127.0.0.1:4321'
+$base = 'http://127.0.0.1:' + $Port
 $dataDir = Join-Path $workspace '.data\retrojoe'
 $profilePath = Join-Path $dataDir 'desktop-profile.json'
 $credentialPath = Join-Path $dataDir 'desktop-credential.xml'
@@ -99,7 +100,7 @@ function Read-Health {
 
 function Get-VerifiedStatus($Profile, $Health) {
     if ($Health.mode -ne 'discord' -or !(Test-Path -LiteralPath $keyPath)) {
-        throw 'Port 4321 is in use by a different application. Close that application or use the RetroJoe setup instructions.'
+        throw "Port $Port is in use by a different application. Use an available loopback port."
     }
     $key = [IO.File]::ReadAllText($keyPath).Trim()
     $web = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
@@ -107,11 +108,11 @@ function Get-VerifiedStatus($Profile, $Health) {
     try {
         $status = Invoke-RestMethod -Uri ($base + '/api/v1/status') -WebSession $web -TimeoutSec 10
         if ($status.bot.id -ne $Profile.ApplicationId -or $status.bot.guildId -ne $Profile.GuildId) {
-            throw 'The instance on port 4321 uses a different Discord application or server.'
+            throw "The instance on port $Port uses a different Discord application or server."
         }
         return $status
     } finally {
-        try { $null = Invoke-RestMethod -Uri ($base + '/api/v1/logout') -Method Post -WebSession $web -Headers @{Origin=$base; 'x-joe-csrf'=$session.csrf} -TimeoutSec 4 } catch {}
+        try { $null = Invoke-RestMethod -Uri ($base + '/api/v1/logout') -Method Post -WebSession $web -Headers @{Origin=$base; 'x-joe-csrf'=$session.csrf} -ContentType 'application/json' -Body '{}' -TimeoutSec 4 } catch {}
         $key = $null
     }
 }
@@ -158,7 +159,7 @@ function Start-DesktopServer($Profile) {
     $launch.RedirectStandardError = $true
     $launch.EnvironmentVariables['JOE_PROVIDER'] = 'discord'
     $launch.EnvironmentVariables['JOE_HOST'] = '127.0.0.1'
-    $launch.EnvironmentVariables['JOE_PORT'] = '4321'
+    $launch.EnvironmentVariables['JOE_PORT'] = [string]$Port
     $launch.EnvironmentVariables['JOE_DATA_DIR'] = $dataDir
     $launch.EnvironmentVariables['JOE_DESKTOP'] = '1'
     $launch.EnvironmentVariables['JOE_DISCORD_BOT_ID'] = $Profile.ApplicationId
@@ -225,7 +226,7 @@ function Stop-Dashboard {
             if (@($jobs) | Where-Object state -In @('queued', 'running', 'rate_limited', 'cancelling')) {
                 throw 'A delete job is still active. Cancel it in the dashboard or wait for it to finish before stopping RetroJoe.'
             }
-            $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort 4321 -State Listen)
+            $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen)
             if ($listeners.Count -ne 1) { throw 'The earlier RetroJoe process could not be isolated. Use its original PowerShell window to stop it.' }
             $legacy = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $listeners[0].OwningProcess)
             if ($legacy.Name -ne 'node.exe' -or $legacy.CommandLine -notmatch 'src/server/index\.ts') {
@@ -236,7 +237,7 @@ function Stop-Dashboard {
             return
         }
         try {
-            $null = Invoke-RestMethod -Uri ($base + '/api/v1/desktop/stop') -Method Post -WebSession $web -Headers @{Origin=$base; 'x-joe-csrf'=$session.csrf} -TimeoutSec 10
+            $null = Invoke-RestMethod -Uri ($base + '/api/v1/desktop/stop') -Method Post -WebSession $web -Headers @{Origin=$base; 'x-joe-csrf'=$session.csrf} -ContentType 'application/json' -Body '{}' -TimeoutSec 10
         } catch {
             if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 409) {
                 throw 'A delete job is still active. Cancel it in the dashboard or wait for it to finish before stopping RetroJoe.'
@@ -245,7 +246,7 @@ function Stop-Dashboard {
         }
         Show-Notice 'RetroJoe has stopped accepting requests.'
     } finally {
-        try { $null = Invoke-RestMethod -Uri ($base + '/api/v1/logout') -Method Post -WebSession $web -Headers @{Origin=$base; 'x-joe-csrf'=$session.csrf} -TimeoutSec 2 } catch {}
+        try { $null = Invoke-RestMethod -Uri ($base + '/api/v1/logout') -Method Post -WebSession $web -Headers @{Origin=$base; 'x-joe-csrf'=$session.csrf} -ContentType 'application/json' -Body '{}' -TimeoutSec 2 } catch {}
         $key = $null
     }
 }
@@ -254,7 +255,7 @@ Push-Location -LiteralPath $workspace
 $mutex = $null
 $ownsMutex = $false
 try {
-    $mutex = [System.Threading.Mutex]::new($false, 'Local\OCJ-RetroJoe-Desktop-4321')
+    $mutex = [System.Threading.Mutex]::new($false, ('Local\OCJ-RetroJoe-Desktop-' + $Port))
     try { $ownsMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $ownsMutex = $true }
     if (!$ownsMutex) { Show-Notice 'RetroJoe is already opening or closing. Wait for that window to finish.'; return }
     if ($Stop) { Stop-Dashboard; return }
