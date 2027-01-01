@@ -1,7 +1,7 @@
 RETROJOE DISCORD CONTROL CENTER
 
 1. Extract the whole ZIP to a writable folder on your Windows 10 or 11 x64 PC.
-   Verify the SHA-256 against the .sha256 file in the private GitHub Release.
+   Verify the SHA-256 against the matching .sha256 file on GitHub Releases.
    If Windows marks the verified ZIP as blocked, right-click it, open Properties,
    select Unblock, and then extract it.
 2. Double-click Open RetroJoe.cmd. Windows may hide the .cmd extension.
@@ -12,6 +12,10 @@ RETROJOE DISCORD CONTROL CENTER
 The dashboard opens in your browser at http://127.0.0.1:4321/.
 This ZIP includes Node.js and the runtime packages. It runs independently of
 Codex. Keep the extracted folder together.
+
+Start with docs/GETTING_STARTED.md for bot creation, server permissions and
+troubleshooting. LICENSE.md contains the RetroJoe terms for approved releases.
+THIRD_PARTY_NOTICES.md identifies the separately licensed components.
 
 Pick a channel and use the message filters or select individual messages. To
 review a channel-wide cleanup, use Prepare entire channel and Preview deletion.

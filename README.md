@@ -2,6 +2,8 @@
 
 An independent Discord administration dashboard for OCJ Productions. Version 0.2.1 adds a Windows desktop launcher for the live **RetroJoe** workspace and keeps the fixture workspace separate.
 
+New to Discord bots? Follow the [Windows and Discord setup guide](docs/GETTING_STARTED.md) to create your own bot, give it only the permissions it needs, and open your first channel in RetroJoe.
+
 | Project | Local evaluation |
 | --- | --- |
 | Owner | David / OLDCOOT / OCJ Productions |
@@ -21,9 +23,9 @@ Double-click [Stop RetroJoe.cmd](<Stop RetroJoe.cmd>) to stop it. If a deletion 
 
 To move an existing workspace to an extracted release on this Windows account and PC, stop RetroJoe, then copy its private `.data\retrojoe` directory into the extracted release's `.data` directory. This keeps its job history and encrypted credential. On another PC, enter the current token in local setup.
 
-### Install from the private GitHub release
+### Install from GitHub Releases
 
-Sign in with an account that can access the [private v0.2.1 release](https://github.com/OCJProductions/retrojoe-control-center/releases/tag/v0.2.1). Under **Assets**, download `RetroJoe-0.2.1-win-x64.zip` and its `.sha256` file to Downloads. The package is for Windows x64 and needs a writable folder. Git, npm and a separately installed Node.js are optional for this installation.
+Open [RetroJoe Releases](https://github.com/OCJProductions/retrojoe-control-center/releases). Under **Assets**, download the Windows ZIP and its matching `.sha256` file to Downloads. The commands below use the accepted v0.2.1 filename. If you choose the documentation and license package, set `$zip` to the filename you downloaded. Both packages extract to the same top-level folder. The package is for Windows x64 and needs a writable folder. It comes with Node.js.
 
 ```powershell
 Set-Location (Join-Path $env:USERPROFILE 'Downloads')
@@ -128,6 +130,10 @@ Generated with the built-in ImageGen tool and exported as local WebP assets.
 | [Security](docs/SECURITY.md) | Authentication, authorization, secrets and data handling |
 | [Deployment plan](docs/DEPLOYMENT_PLAN.md) | JoeBot2 inventory, hosting options and rollout gates |
 | [Release readiness](docs/RELEASE_READINESS.md) | Verification, original requirements and open deployment decisions |
+| [Project closeout](docs/CLOSEOUT.md) | Accepted checkpoint and distribution approval |
+| [License](LICENSE.md) | Source-available freeware terms for releases designated by OCJ Productions |
+| [Third-party notices](THIRD_PARTY_NOTICES.md) | Bundled dependencies and their license terms |
+| [Contributing](CONTRIBUTING.md) | How to propose improvements |
 | [Testing strategy](docs/TESTING_STRATEGY.md) | Offline, sandbox and release verification |
 | [Roadmap](docs/ROADMAP.md) | Delivery checkpoints |
 | [Assignment 002](docs/ASSIGNMENT_002.md) | Initial local foundation scope |
