@@ -2,7 +2,7 @@
 
 ## Local foundation and synthetic message manager
 
-Status is blocked pending architecture approval. Start only when David approves the [architecture](ARCHITECTURE.md) and records the decisions needed for this stage in the [handoff](HANDOFF.md).
+The owner approved implementation and expanded this proposal to a complete local fixture workflow. See the [README](../README.md) for startup and the [handoff](HANDOFF.md) for the local acceptance checkpoint.
 
 ### Scope
 

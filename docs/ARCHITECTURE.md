@@ -1,6 +1,16 @@
 # Proposed architecture
 
-Decision status is pending. Start with a single private Node.js service, a React/Vite dashboard, SQLite and a durable job worker in the same service. Use the discord.js ecosystem's REST client behind a narrow adapter. Reuse the existing Stoner Joe bot identity only after the owner confirms credential custody and the integration path.
+The owner approved a single private Node.js service, Fastify, React/Vite, SQLite, REST and SSE for Assignment 002. The live integration proposal uses a discord.js ecosystem REST client behind the provider boundary. Reuse the existing Stoner Joe bot identity only after the owner confirms credential custody and the integration path.
+
+## Implemented in 0.1.0
+
+- `src/shared` defines message, selection and job contracts and common predicates. `src/server` serves a Vite build from fixed asset routes, uses an asynchronous Discord read-provider interface and exposes a separate **fixture-only** deletion port. The configuration accepts only loopback and fixture mode, with no Discord credentials or outbound Discord calls.
+- SQLite migrations own fixture messages, access sessions, previews, jobs, targets and audit events. A runtime claim coordinates exclusive ownership of each data directory. The worker persists per-target outcomes transactionally with fixture deletes. Interrupted jobs remain visible and never resume dispatch on startup.
+- Each view walks the selected channel's fixture history in cursor order, applies the canonical filter and stores immutable membership in memory for up to 20 minutes. Paged results and resolved ranges use that membership. Job confirmation consumes a short-lived preview of fixed IDs. Current pins and already-absent messages are rechecked before fixture mutation. SSE reconnect delivers current state with a monotone revision, and the UI falls back to polling.
+- Local login uses a randomly generated file-based access key, server sessions, host/origin restrictions, CSRF checks and same-origin content controls. Production TLS, ingress, authentication, rate-limit coordination, Discord adapter and live operational approval remain required. Version 0.1.0 models rate waits and permission failures against local data.
+- Discord documents guild search for applications with `MESSAGE_CONTENT` enabled and `READ_MESSAGE_HISTORY` allowed. Search can be incomplete or delayed. Keep `GET /channels/{channel.id}/messages` cursor traversal as the coverage strategy for future verified previews. [Discord search](https://docs.discord.com/developers/resources/message#search-guild-messages), [Discord history](https://docs.discord.com/developers/resources/message#get-channel-messages)
+
+## Target design for live integration
 
 ```mermaid
 flowchart LR

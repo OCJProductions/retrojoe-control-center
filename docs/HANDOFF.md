@@ -1,21 +1,22 @@
-# Architecture approval handoff
+# Local acceptance handoff
 
-Assignment 001 establishes version `0.0.0`. David / OLDCOOT is the owner and approval authority. Joe (ChatGPT) is the architect. Silas (Codex) is the development agent.
+Assignment 002 delivers version `0.1.0` on the owner-approved stack. David / OLDCOOT is the owner and approval authority. Joe (ChatGPT) is the architect. Silas (Codex) is the development agent.
 
 ## What is ready
 
-- [Project requirements](PROJECT_REQUIREMENTS.md) and [Discord API matrix](DISCORD_API_MATRIX.md)
-- [Verified research](RESEARCH_REPORT.md) and [reference project evidence](REFERENCE_PROJECTS.md)
-- [Proposed architecture](ARCHITECTURE.md), [security](SECURITY.md), [hosting](DEPLOYMENT_PLAN.md) and [testing](TESTING_STRATEGY.md)
-- [Roadmap](ROADMAP.md) and [Assignment 002 proposal](ASSIGNMENT_002.md)
+- [Local startup and sign-in](../README.md#start-on-windows) at `http://127.0.0.1:4317`.
+- Fixture-backed browsing, filtering, persistent selection across loaded pages, deletion previews, live simulated progress, cancellation, final counts, administrative activity and display settings.
+- [Architecture and Discord boundary](ARCHITECTURE.md), [API matrix](DISCORD_API_MATRIX.md) and [deployment gates](DEPLOYMENT_PLAN.md).
 
-JoeBot2's local identity and baseline tooling were verified. Restricted service inventory prevents confirmation of port/runtime isolation. Active Stoner Joe hosting, SparkHost status, Discord permissions, intent and credential custody remain open. No bot credentials were read, Discord was not contacted with the bot, and no deployment or live deletion testing occurred.
+Fixture deletions persist locally. Views expire after 20 minutes, previews after five, and the fixture catalog does not reflect Discord. Only the fixture image files are openable attachments. SQLite is provided by Node.js, which emits an experimental-feature warning on the tested Node 22.17 host. Tests use an independent data directory.
+
+Assignment 001 verified JoeBot2's hostname and baseline tooling. Active Stoner Joe hosting, SparkHost status, port/service inventory, credentials, permissions and privileged-intent status remain open. No bot credentials were accessed and no connections to Discord, deployments or live deletions occurred.
 
 ## Owner decisions
 
 | ID | Needed by | Decision or information | Proposed starting point |
 | --- | --- | --- | --- |
-| D1 | Before Assignment 002 | Approve architecture and major technology choices. | Node LTS/TypeScript, Fastify, React/Vite, discord.js REST client, SQLite and REST/SSE. Approve the local fixture foundation described in Assignment 002. |
+| D1 | Approved for Assignment 002 | Node.js/TypeScript, Fastify, React/Vite, SQLite, REST and SSE. | Local fixture application delivered. Live Discord client adoption remains subject to integration review. |
 | D2 | Before identity integration | Confirm preferred owner authentication, fallback/recovery owner and access from LAN or VPN. | Private HTTPS and owner identity provider with MFA if available. Owner-local auth as a fallback. |
 | D3 | Before sandbox integration | Confirm bot IDs, production hosting and secret custody, including current SparkHost involvement and other consumers. Provide approved disposable guild/bot/channel identities. | Use a separate disposable bot and guild during validation. Use existing Stoner Joe via REST-only under a coordinated request budget in production. |
 | D4 | Before live reads | Approve target guilds/channel types and verify Discord effective permissions and `MESSAGE_CONTENT`. Confirm whether private/archived threads, forum/media posts or age-restricted channels are required. | Start with explicitly authorized text and announcement channels. Validate thread support in a sandbox. |
@@ -24,4 +25,6 @@ JoeBot2's local identity and baseline tooling were verified. Restricted service 
 | D7 | Before production deployment | Confirm Docker/service management, ports, proxy/TLS, resource limits, backups and operational change owner. Authorize any required configuration changes and the read-only pilot. | Keep a dedicated service on JoeBot2; choose Windows or container deployment after the host inventory. Leave deletes disabled in the pilot. |
 | D8 | Before public release or reuse | Decide whether this repository will be shared and under what license. | Keep the project private and original. Assignment 001 includes no third-party project code and makes no project license decision. |
 
-Approval can cover D1 and the local fixture scope independently of later production decisions. Stop here until architecture approval is recorded. The verified Git commit is obtainable from `git log -1 --format=%H` on the Assignment 001 checkout.
+## Next assignment
+
+Accept the local application, then authorize a read-only sandbox pilot using a separate disposable bot and guild. Verify bot identity, history visibility, content intent, threads and rate-limit behavior using the official API. Resolve hosting, token custody and shared-runtime dependencies separately before considering an existing-bot connection. Keep all live writes disabled.
