@@ -195,7 +195,7 @@ test('unauthenticated, cross-origin, missing-CSRF and cross-scope calls are reje
   const preview = await h.preview(view, { scope: 'channel', ids: [] })
   assert.equal((await h.request('/deletion-jobs', { previewId: preview.id, challenge: 'wrong-channel', acknowledged: true })).statusCode, 400)
   assert.equal((await freshSession('/deletion-jobs', { previewId: preview.id, challenge: 'general', acknowledged: true })).statusCode, 404)
-  assert.throws(() => readConfig({ JOE_PROVIDER: 'discord' }), /fixture/)
+  assert.throws(() => readConfig({ JOE_PROVIDER: 'discord' }), /approved Discord IDs/)
   assert.throws(() => readConfig({ JOE_HOST: '0.0.0.0' }), /127\.0\.0\.1/)
 })
 

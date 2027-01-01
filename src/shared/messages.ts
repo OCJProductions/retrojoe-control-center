@@ -1,9 +1,16 @@
 import type { Filters, Message, Selection } from './model.ts'
 
+function containsKeyword(message: Message, keyword: string) {
+  const lower = keyword.toLowerCase()
+  if (message.content.toLowerCase().includes(lower)) return true
+  const embeds = message.embeds ?? (message.embed ? [message.embed] : [])
+  return embeds.some(embed => [embed.title, embed.description, embed.footer].some(text => text.toLowerCase().includes(lower)))
+}
+
 export function matchesMessage(message: Message, filters: Filters): boolean {
   return (!filters.authorId || message.author.id === filters.authorId)
     && (!filters.authorKind || message.author.kind === filters.authorKind)
-    && (!filters.keyword || message.content.toLowerCase().includes(filters.keyword.toLowerCase()))
+    && (!filters.keyword || containsKeyword(message, filters.keyword))
     && (!filters.after || message.timestamp >= filters.after)
     && (!filters.before || message.timestamp < filters.before)
     && (!filters.type || message.type === filters.type)
@@ -38,4 +45,21 @@ export function planDeletion(ids: { id: string; timestamp: string }[], now: numb
 // Keep fixture media on this origin and out of arbitrary Discord message values.
 export function safeFixtureMedia(url: string | undefined) {
   return url && /^\/fixtures\/[a-z0-9][a-z0-9-]*\.(?:webp|png|jpg)$/.test(url) ? url : undefined
+}
+
+export function safeDiscordMedia(url: string | undefined, purpose: 'attachment' | 'avatar') {
+  if (!url) return undefined
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || parsed.hash) return undefined
+    if (purpose === 'avatar') {
+      return parsed.hostname === 'cdn.discordapp.com' && /^\/avatars\/\d+\/(?:a_)?[a-f0-9]{32}\.png$/i.test(parsed.pathname)
+        ? parsed.href : undefined
+    }
+    if (!['cdn.discordapp.com', 'media.discordapp.net'].includes(parsed.hostname) ||
+      !/^\/attachments\/\d+\/\d+\/[^/]+$/.test(parsed.pathname) || /%2f|%5c/i.test(parsed.pathname)) return undefined
+    return parsed.href
+  } catch {
+    return undefined
+  }
 }

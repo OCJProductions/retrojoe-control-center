@@ -1,5 +1,7 @@
-export const version = '0.1.0'
-export const pageSize = 12
+export const version = '0.2.0'
+export const pageSizes = [12, 25, 50, 100] as const
+export type PageSize = typeof pageSizes[number]
+export type WorkspaceMode = 'fixture' | 'discord'
 
 export type AuthorKind = 'human' | 'bot' | 'webhook'
 export type AttachmentKind = 'image' | 'file' | 'audio' | 'video'
@@ -13,6 +15,7 @@ export interface Author {
   kind: AuthorKind
   initials: string
   color: number
+  avatarUrl?: string
 }
 
 export interface Attachment {
@@ -33,6 +36,7 @@ export interface Message {
   content: string
   attachments: Attachment[]
   embed?: { title: string; description: string; footer: string }
+  embeds?: NonNullable<Message['embed']>[]
 }
 
 export interface Channel {
@@ -40,8 +44,9 @@ export interface Channel {
   name: string
   description: string
   category: string
-  kind: 'text' | 'announcement' | 'thread'
+  kind: 'text' | 'announcement' | 'thread' | 'voice' | 'forum'
   readable: boolean
+  deletable?: boolean
 }
 
 export interface Guild {
@@ -71,7 +76,9 @@ export interface MessagePage {
   total: number
   channelTotal: number
   cutoff: string
-  coverage: 'complete_fixture'
+  scanned: number
+  channelComplete: boolean
+  coverage: 'complete_fixture' | 'complete' | 'partial' | 'scan_limit'
 }
 
 export interface Selection {
@@ -94,6 +101,8 @@ export interface Preview {
   expiresAt: number
   challenge: string | null
   sample: Pick<Message, 'id' | 'content' | 'pinned'>[]
+  mode?: WorkspaceMode
+  targetIds?: string[]
 }
 
 export interface Job {
@@ -102,6 +111,8 @@ export interface Job {
   state: JobState
   total: number
   deleted: number
+  bulkAcknowledged?: number
+  uncertain?: number
   failed: number
   skipped: number
   cancelled: number
@@ -109,6 +120,8 @@ export interface Job {
   retryAt: number | null
   revision: number
   createdAt: number
+  mode?: WorkspaceMode
+  note?: string
 }
 
 export interface Activity {
@@ -120,11 +133,13 @@ export interface Activity {
 }
 
 export interface Status {
-  mode: 'fixture'
+  mode: WorkspaceMode
   version: string
-  liveDiscord: false
+  liveDiscord: boolean
   database: 'ready'
   worker: 'ready'
+  bot?: { id: string; name: string; guildId: string; messageContent: boolean }
+  deleteEnabled?: boolean
 }
 
 export const terminalStates: readonly JobState[] = ['cancelled', 'completed', 'completed_with_issues', 'interrupted']

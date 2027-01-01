@@ -1,6 +1,6 @@
 # Project requirements
 
-Status | Proposed for architecture approval
+Status | Baseline requirements with Assignment 003 bot identity
 --- | ---
 Version | `0.0.0`
 Primary user | David / OLDCOOT
@@ -29,6 +29,6 @@ First module | Visual message manager for Discord guild channels
 - Complete history means accessible, currently retrievable messages in one supported channel up to a recorded high-water mark. Coverage must be visible. Removed messages, channels the bot cannot read and unavailable historical content cannot be recovered.
 - The UI must be keyboard-operable, keep selection independent of rendering, display scope and irreversible action clearly, and avoid loading full channels into browser memory.
 - The backend must bound data, API operations and concurrency, keep interactive work responsive, and prevent production disruption, including competition for a shared bot token's API budget.
-- Use existing Stoner Joe bot identity through official Discord APIs. The private dashboard is a distinct application. No personal-account automation, credential reset without approval, destructive live-server tests, cleanup via channel recreation, third-party adoption without license verification, or deployment in Assignment 001.
+- Use the existing RetroJoe bot identity through official Discord APIs. The dashboard is a distinct loopback application. Destructive operations are reserved for explicit owner review and confirmation. Do not use personal-account automation, reset credentials, run destructive live-server tests, recreate channels for cleanup, adopt third-party code without verifying its license or deploy without approval.
 
 See the [testing matrix](TESTING_STRATEGY.md#requirements-verification) and [owner decisions](HANDOFF.md#owner-decisions).

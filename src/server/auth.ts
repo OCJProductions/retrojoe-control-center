@@ -7,7 +7,6 @@ import type { DatabaseSync } from 'node:sqlite'
 import { audit } from './database.ts'
 import { RequestError } from './views.ts'
 
-const cookieName = 'joe_local_session'
 const sessionDuration = 8 * 60 * 60_000
 const derive = promisify(scrypt)
 const token = () => randomBytes(32).toString('base64url')
@@ -34,7 +33,8 @@ export function localAccessKey(directory: string) {
   return key
 }
 
-export function ownerAuth(db: DatabaseSync, key: string) {
+export function ownerAuth(db: DatabaseSync, key: string, live = false) {
+  const cookieName = live ? 'retrojoe_live_session' : 'joe_local_session'
   const salt = randomBytes(16)
   const expected = derive(key, salt, 32) as Promise<Buffer>
   const sessionQuery = db.prepare('SELECT * FROM sessions WHERE id = ? AND expires_at > ?')

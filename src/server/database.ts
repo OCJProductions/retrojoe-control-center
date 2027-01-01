@@ -29,6 +29,7 @@ const migrations = [
     );
   `,
   'CREATE TABLE runtime_owner (id INTEGER PRIMARY KEY CHECK(id = 1), pid INTEGER NOT NULL, token TEXT NOT NULL);',
+  'CREATE TABLE workspace_identity (id INTEGER PRIMARY KEY CHECK(id = 1), identity TEXT NOT NULL);',
 ]
 
 export function transact<T>(db: DatabaseSync, operation: () => T): T {
@@ -41,6 +42,16 @@ export function transact<T>(db: DatabaseSync, operation: () => T): T {
     db.exec('ROLLBACK')
     throw error
   }
+}
+
+export function bindWorkspace(db: DatabaseSync, identity: string) {
+  transact(db, () => {
+    const prior = db.prepare('SELECT identity FROM workspace_identity WHERE id = 1').get()?.identity
+    if ((prior && prior !== identity) || (identity !== 'fixture' && db.prepare('SELECT 1 FROM fixture_state').get())) {
+      throw new Error('Use a separate data directory for this Discord bot and guild or fixture workspace.')
+    }
+    db.prepare('INSERT OR IGNORE INTO workspace_identity VALUES (1, ?)').run(identity)
+  })
 }
 
 export function openDatabase(path: string) {

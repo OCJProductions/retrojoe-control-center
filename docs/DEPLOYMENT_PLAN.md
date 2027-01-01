@@ -15,7 +15,7 @@ Assignment 001 performed read-only inventory and made no deployment or productio
 
 ## Owner-provided or authorized inventory
 
-- Current Stoner Joe bot application ID and bot user ID, runtime host and supervisor, whether SparkHost still holds or uses a credential, approved credential access mechanism, and any other token consumers or slash/Gateway functionality. Shared secrets should go into the approved secret store directly.
+- RetroJoe application ID and bot user ID, approved credential access mechanism, and any other token consumers, runtime dependencies or slash/Gateway functionality. The historical Stoner Joe/SparkHost information is separate from RetroJoe. Use the approved secret store for future deployment credentials.
 - Approved test guild and channel IDs, production guild/channel allowlists, relevant bot role/overwrites and the status of `MESSAGE_CONTENT` and any required Discord approval.
 - Redacted service/port map for OLDCOOT, Rust, Valheim, Meld and any other workloads, plus Docker daemon mode, WSL state where relevant, restart policies, resource headroom and who may make changes.
 - Desired private hostname, LAN/VPN scope, certificate ownership, proxy/auth availability, egress restrictions and any integrated identity provider.

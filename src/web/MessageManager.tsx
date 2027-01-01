@@ -5,6 +5,8 @@ import {
   LockKeyhole, RefreshCw, Search, ShieldCheck, SquareCheck, Trash2,
 } from 'lucide-react'
 import type { Channel, Filters, Job, MessagePage, Preview, Selection, ViewScope } from '../shared/model.ts'
+import { pageSizes } from '../shared/model.ts'
+import type { PageSize } from '../shared/model.ts'
 import { selectRange, toggleMessage } from '../shared/messages.ts'
 import { api, errorMessage } from './api.ts'
 import { PreviewDialog, scopeLabels } from './Jobs.tsx'
@@ -43,18 +45,21 @@ function filtersFor(draft: Draft): Filters {
   }
 }
 
-export function MessageManager({ channel, guildName, refreshToken, showMedia, onJob, jobPanel }: {
+export function MessageManager({ channel, guildName, refreshToken, showMedia, onJob, jobPanel, live, messageContent }: {
   channel: Channel
   guildName: string
   refreshToken: number
   showMedia: boolean
   onJob: (job: Job) => void
   jobPanel: ReactNode
+  live: boolean
+  messageContent: boolean
 }) {
   const [draft, setDraft] = useState(emptyDraft)
   const [applied, setApplied] = useState<Filters>({})
   const [advanced, setAdvanced] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const [size, setSize] = useState<PageSize>(() => pageSizes.find(item => item === Number(localStorage.getItem('joe-page-size'))) ?? 12)
   const [pages, setPages] = useState<MessagePage[]>([])
   const [pageIndex, setPageIndex] = useState(0)
   const [selection, setSelection] = useState<Selection>(emptySelection)
@@ -69,12 +74,16 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
 
   const base = '/channels/' + channel.id
   const first = loading ? undefined : pages[0]
+  const latest = loading ? undefined : pages.at(-1)
   const page = loading ? undefined : pages[pageIndex]
   const loaded = pages.flatMap(item => item.messages.map(message => message.id))
   const allMatching = selection.scope === 'matching' || selection.scope === 'channel'
-  const selectedCount = allMatching ? Math.max(0, (selection.scope === 'channel' ? first?.channelTotal ?? 0 : first?.total ?? 0) - selection.ids.length)
+  const selectedCount = allMatching ? Math.max(0, (selection.scope === 'channel' ? latest?.channelTotal ?? 0 : latest?.total ?? 0) - selection.ids.length)
     : selection.ids.length
   const appliedCount = Object.values(applied).filter(value => value !== undefined).length
+  const complete = latest?.coverage === 'complete' || latest?.coverage === 'complete_fixture'
+  const canDelete = !live || channel.deletable
+  const availableAuthors = latest?.authors.filter(author => !draft.authorKind || author.kind === draft.authorKind) ?? []
 
   useEffect(() => {
     setSelection(emptySelection)
@@ -89,7 +98,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
     if (!channel.readable) return
     const controller = new AbortController()
     setLoading(true)
-    api<MessagePage>(base + '/views', { method: 'POST', body: applied, signal: controller.signal })
+    api<MessagePage>(base + '/views', { method: 'POST', body: { ...applied, pageSize: size }, signal: controller.signal })
       .then(next => {
         if (controller.signal.aborted) return
         current.current = next.viewId
@@ -97,12 +106,17 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
       }, error => { if (!controller.signal.aborted) setError(errorMessage(error)) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => { controller.abort(); operation.current++ }
-  }, [applied, base, channel.readable, refresh, refreshToken])
+  }, [applied, base, channel.readable, refresh, refreshToken, size])
 
   useEffect(() => { list.current?.scrollTo({ top: 0 }) }, [pageIndex, first?.viewId])
 
   function change(key: keyof Draft, value: string) {
-    setDraft(previous => ({ ...previous, [key]: value }))
+    setDraft(previous => ({
+      ...previous,
+      ...(key === 'authorKind' && value && !latest?.authors.some(author => author.id === previous.authorId && author.kind === value)
+        ? { authorId: '' } : {}),
+      [key]: value,
+    }))
   }
 
   function resetAllowed() {
@@ -197,9 +211,11 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
   }
 
   const scopeOptions = [
-    { scope: 'loaded' as const, title: 'Loaded messages', detail: 'Pages opened in this view', count: loaded.length, Icon: SquareCheck },
-    { scope: 'matching' as const, title: 'Matching messages', detail: 'All results across history', count: first?.total ?? 0, Icon: ListFilter },
-    { scope: 'channel' as const, title: 'Entire channel', detail: 'All messages, regardless of filters', count: first?.channelTotal ?? 0, Icon: Layers3 },
+    { scope: 'loaded' as const, title: 'Select loaded messages', detail: 'Only rows on pages already opened', count: loaded.length, Icon: SquareCheck, blocked: false },
+    { scope: 'matching' as const, title: 'Select all matching', detail: complete ? 'All results within the reviewed search' : 'Available when this search finishes scanning',
+      count: complete ? latest?.total ?? 0 : undefined, Icon: ListFilter, blocked: !complete },
+    { scope: 'channel' as const, title: 'Select entire channel', detail: latest?.channelComplete ? 'All messages, ignoring the filters' : 'Requires a full scan without date bounds',
+      count: latest?.channelComplete ? latest.channelTotal : undefined, Icon: Layers3, blocked: !latest?.channelComplete },
   ]
 
   return <>
@@ -220,12 +236,12 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
         <section className="panel channel-panel" aria-label={'Channel ' + channel.name}>
           <div className="channel-heading"><div className="channel-icon"><Hash size={24} /></div>
             <div><h2>{channel.name}</h2><p>{channel.description}</p></div>
-            {first && <span className="count-pill">{integer.format(first.channelTotal)} messages</span>}
+            {latest && <span className="count-pill">{integer.format(latest.channelComplete ? latest.channelTotal : latest.scanned)} {latest.channelComplete ? 'messages' : 'scanned'}</span>}
           </div>
           {channel.readable && <form onSubmit={apply} className="filters">
             <div className="search-row">
-              <label className="search"><Search size={17} /><input aria-label="Keyword" placeholder="Search message content…" maxLength={300}
-                value={draft.keyword} onChange={event => change('keyword', event.target.value)} /></label>
+              <label className="search"><Search size={17} /><input aria-label="Keyword" placeholder="Search message and embed text…" maxLength={300}
+                value={draft.keyword} disabled={!messageContent} onChange={event => change('keyword', event.target.value)} /></label>
               <button className={advanced ? 'button pressed' : 'button'} type="button" aria-expanded={advanced} onClick={() => setAdvanced(value => !value)}>
                 <ListFilter size={16} /> Filters{appliedCount > 0 && <span className="filter-count">{appliedCount}</span>}<ChevronDown size={13} />
               </button>
@@ -233,7 +249,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
             </div>
             <div className="quick-filters">
               <select aria-label="Author" value={draft.authorId} onChange={event => change('authorId', event.target.value)}>
-                <option value="">All authors</option>{first?.authors.map(author => <option key={author.id} value={author.id}>{author.name}</option>)}
+                <option value="">All authors</option>{availableAuthors.map(author => <option key={author.id} value={author.id}>{author.name}</option>)}
               </select>
               <select aria-label="Author kind" value={draft.authorKind} onChange={event => change('authorKind', event.target.value)}>
                 <option value="">All sources</option><option value="human">Human</option><option value="bot">Bot</option><option value="webhook">Webhook</option>
@@ -241,7 +257,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
               <select aria-label="Message type" value={draft.type} onChange={event => change('type', event.target.value)}>
                 <option value="">All message types</option><option value="default">Regular</option><option value="system">System</option>
               </select>
-              <select aria-label="Attachment type" value={draft.attachment} onChange={event => change('attachment', event.target.value)}>
+              <select aria-label="Attachment type" value={draft.attachment} disabled={!messageContent} onChange={event => change('attachment', event.target.value)}>
                 <option value="">Any attachment</option><option value="image">Images</option><option value="file">Files</option>
                 <option value="audio">Audio</option><option value="video">Video</option>
               </select>
@@ -257,31 +273,45 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
           </form>}
         </section>
 
+        {live && !messageContent && <p className="notice">Discord did not report a Message Content flag for RetroJoe. Keyword search, attachments, and deletion are disabled.</p>}
         {error && <p className="error banner" role="alert">{error}</p>}
         <section className="panel message-panel" aria-label="Channel messages">
           <div className="list-heading">
             <h2>Messages</h2>
-            {first && <span className="coverage" title={'Snapshot taken ' + formatTime(first.cutoff)}>
-              <span className="dot" /> Complete fixture history
+            {latest && <span className={'coverage' + (complete ? '' : ' partial')} title={'Snapshot taken ' + formatTime(latest.cutoff)}>
+              <span className="dot" />{latest.coverage === 'complete_fixture' ? 'Complete fixture history' : complete
+                ? (latest.channelComplete ? 'Complete channel history' : 'Complete date range')
+                : latest.coverage === 'scan_limit' ? 'Scan limit reached' : 'Partial history'}
             </span>}
-            {first && <span className="result-count">{integer.format(first.total)} {appliedCount ? 'matching' : 'results'}</span>}
+            {latest && <span className="result-count">{integer.format(latest.total)} {appliedCount ? 'matching' : 'results'}{complete ? '' : ' found so far'}</span>}
           </div>
           <div className="message-list" ref={list} aria-busy={loading}>
             {!channel.readable && <div className="empty"><LockKeyhole size={25} /><strong>Channel history unavailable</strong>
-              <p>The fixture bot has no read access to this channel.</p></div>}
+              <p>{live ? channel.description : 'The fixture bot has no read access to this channel.'}</p></div>}
             {loading && <div className="empty"><LoaderCircle size={24} className="spin" /><strong>Loading messages</strong></div>}
             {!loading && !!page && !page.messages.length && <div className="empty"><Search size={25} />
-              <strong>{appliedCount ? 'No matching messages' : 'This channel is empty'}</strong>
+              <strong>{!complete ? 'No matches on this scanned page' : appliedCount ? 'No matching messages' : 'This channel is empty'}</strong>
               {appliedCount > 0 && <button className="button" onClick={clearFilters}>Clear filters</button>}</div>}
             {!loading && page?.messages.map(message => <MessageRow key={message.id} message={message} showMedia={showMedia}
               selected={allMatching ? !selection.ids.includes(message.id) : selection.ids.includes(message.id)}
               onSelect={shift => void toggle(message.id, shift)} />)}
           </div>
-          {page && page.total > 0 && <footer className="pagination">
-            <span>{page.offset + 1}–{page.offset + page.messages.length} of {page.total} <span className="loaded-count">· {loaded.length} loaded</span></span>
+          <footer className="pagination">
+            <span>{page?.messages.length ? (page.offset + 1) + '–' + (page.offset + page.messages.length) : '0 shown'}
+              {latest && ' of ' + latest.total + (complete ? '' : ' found')} <span className="loaded-count">· {loaded.length} loaded</span></span>
             <div><button className="button" onClick={() => setPageIndex(pageIndex - 1)} disabled={!pageIndex || busy}><ArrowLeft size={15} /> Previous</button>
-              <button className="button" onClick={() => void nextPage()} disabled={!page.cursor || busy}>Next <ArrowRight size={15} /></button></div>
-          </footer>}
+              <button className="button" onClick={() => void nextPage()} disabled={!page?.cursor || busy}>
+                {live && !complete && page && page.offset + page.messages.length >= (latest?.total ?? 0) ? 'Scan older' : 'Next'} <ArrowRight size={15} />
+              </button>
+              <label className="page-size">Rows <select aria-label="Messages per page" value={size} disabled={!channel.readable || loading || busy} onChange={event => {
+                const next = pageSizes.find(value => value === Number(event.target.value))
+                if (!next || !resetAllowed()) return
+                setLoading(true)
+                setSize(next)
+                localStorage.setItem('joe-page-size', String(next))
+              }}>{pageSizes.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+            </div>
+          </footer>
         </section>
       </div>
       <aside className="inspector">
@@ -293,21 +323,24 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
             <small>{scopeLabels[selection.scope]}</small>
           </div>
           <div className="scope-options" aria-label="Selection scopes">
-            {scopeOptions.map(({ scope, title, detail, count, Icon }) => <button type="button" key={scope}
+            {scopeOptions.map(({ scope, title, detail, count, Icon, blocked }) => <button type="button" key={scope}
               className={'scope-option' + (selection.scope === scope ? ' active' : '')}
-              aria-pressed={selection.scope === scope} disabled={!count || busy || loading} onClick={() => pickScope(scope)}>
-              <Icon size={17} /><span><strong>{title}</strong><small>{detail}</small></span><span className="scope-count">{count}</span>
+              aria-pressed={selection.scope === scope} disabled={blocked || !count || busy || loading} onClick={() => pickScope(scope)}>
+              <Icon size={17} /><span><strong>{title}</strong><small>{detail}</small></span><span className="scope-count">{count ?? '—'}</span>
             </button>)}
           </div>
           <div className="selection-actions">
             <div className="pin-note"><ShieldCheck size={15} /> Pinned messages are protected</div>
-            <button className="button primary full" onClick={() => void review()} disabled={!selectedCount || loading || busy}>
+            {live && !canDelete && <p className="small muted write-note">Browsing only. Live deletion is unavailable for this channel.</p>}
+            <button className="button primary full" onClick={() => void review()} disabled={!canDelete || !selectedCount || loading || busy}>
               <Trash2 size={16} /> Preview deletion
             </button>
             <p className="shortcut-hint"><kbd>Ctrl</kbd> toggle <span>·</span> <kbd>Shift</kbd> select range</p>
           </div>
         </section>
-        {jobPanel ?? <div className="fixture-note"><FlaskConical size={17} /><span><strong>Fixture workspace</strong><small>Changes affect simulated messages only.</small></span></div>}
+        {jobPanel ?? <div className="fixture-note">{live ? <ShieldCheck size={17} /> : <FlaskConical size={17} />}<span>
+          <strong>{live ? 'Live Discord workspace' : 'Fixture workspace'}</strong>
+          <small>{live ? 'Only reviewed IDs can be deleted from Discord.' : 'Changes affect simulated messages only.'}</small></span></div>}
       </aside>
     </div>
     {preview && <PreviewDialog preview={preview} onClose={() => setPreview(null)} onJob={job => {

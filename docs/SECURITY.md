@@ -1,6 +1,6 @@
 # Security design
 
-Status is proposed. The dashboard controls irreversible moderation actions with the existing Stoner Joe bot. Trust boundaries are the browser, private HTTPS ingress, application server/worker, local storage, Discord API and approved media origin.
+Version 0.2.0 supports local owner-operated moderation through the existing RetroJoe bot. The Windows launcher prompts locally for the token, passes it only in the child process environment, and does not store it in the project or database. Live mode uses a separate loopback port, owner cookie and SQLite workspace bound to one bot/guild. A production HTTPS ingress and production identity integration are future approvals.
 
 ## Owner authentication
 
@@ -12,7 +12,7 @@ Status is proposed. The dashboard controls irreversible moderation actions with 
 
 - Provision the bot credential through the owner's secret facility or an ACL-restricted file readable only by the service identity. Keep it out of the checkout, client bundles, SQLite, audit, command-line arguments, diagnostic dumps and logs. Where possible reuse an approved existing process boundary instead of distributing the token. Verify expected bot ID at startup. If custody is unclear, pause the integration until the owner can securely provide access. A reset is a separate owner-approved action coordinated with every token consumer.
 - Allowlist guild IDs and supported channel IDs or approved channel policy. Explicitly block excluded servers/channels and fail closed with an empty configuration. Check owner, scope, capability and live write mode in the backend for every preview and dispatch. Validate opaque preview binding, expiry, target and idempotency. Require `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` and targeted `MANAGE_MESSAGES` where applicable. An app-level deletion gate leaves the existing bot roles intact.
-- Disable live writes by default. Sandbox configuration restricts actions to a disposable guild and channels, using a separate test bot. A kill switch halts new dispatch and leaves in-flight calls for reconciliation. Disabling one channel or revoking access invalidates affected cached views, previews and queued jobs. Log security decisions. Review complete-history and large delete operations with exact scope, current pin protection and the unavoidable check-to-delete race. [Discord permissions](https://docs.discord.com/developers/topics/permissions)
+- Live writes default to disabled. The owner supplies the channel allowlist, types the channel name and confirms a fixed preview in a recent session. Cancellation or process shutdown stops further dispatch and preserves uncertainty for in-flight requests. Access is rechecked before Live previews, history loads and destructive requests. Discord provides no atomic check-and-delete API for pin state. [Discord permissions](https://docs.discord.com/developers/topics/permissions)
 
 ## Data and rendering
 

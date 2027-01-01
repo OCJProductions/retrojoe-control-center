@@ -3,65 +3,87 @@ import { EventEmitter } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { isTerminal } from '../shared/model.ts'
-import type { Channel, Job, Message, Preview, ViewScope } from '../shared/model.ts'
+import type { Channel, Filters, Job, Message, Preview, ViewScope } from '../shared/model.ts'
 import { planDeletion } from '../shared/messages.ts'
 import type { Session } from './auth.ts'
 import { audit, transact } from './database.ts'
 import type { DiscordProvider, FixtureDeletionPort } from './provider.ts'
 import { RequestError } from './views.ts'
+import { messageAgeTimestamp } from './discord.ts'
+import type { LiveDiscordProvider } from './discord.ts'
+import { deleteLiveTargets } from './live-deletion.ts'
+import type { TargetOutcome } from './live-deletion.ts'
 
 type StoredJob = { id: string; channel_id: string; owner_session: string; payload: string }
+type Provider = (DiscordProvider & FixtureDeletionPort) | LiveDiscordProvider
 
 export class DeletionJobs {
   readonly events = new EventEmitter().setMaxListeners(0)
   private readonly db: DatabaseSync
-  private readonly provider: DiscordProvider & FixtureDeletionPort
+  private readonly provider: Provider
   private readonly dispatchedDelay: number
   private processing: Promise<void> | undefined
   private wait: { id: string; controller: AbortController } | undefined
+  private live: { id: string; controller: AbortController } | undefined
+  private readonly draftFilters = new Map<string, { expires: number; filters: Filters }>()
+  private readonly jobFilters = new Map<string, Filters>()
   private closing = false
 
-  constructor(db: DatabaseSync, provider: DiscordProvider & FixtureDeletionPort, dispatchedDelay = 160) {
+  constructor(db: DatabaseSync, provider: Provider, dispatchedDelay = 160) {
     this.db = db
     this.provider = provider
     this.dispatchedDelay = dispatchedDelay
-    if (provider.mode !== 'fixture') throw new Error('Only the fixture deletion transport can be used.')
-    db.prepare('DELETE FROM previews WHERE expires_at <= ?').run(Date.now())
+    db.prepare('DELETE FROM previews WHERE expires_at <= ? OR job_id IS NULL').run(Date.now())
     for (const row of this.rows()) {
       const job = this.decode(row)
       if (!isTerminal(job.state)) this.finish(job, 'interrupted')
     }
   }
 
-  async preview(owner: Session, channel: Channel, scope: ViewScope, selected: Message[], cutoff: string): Promise<Preview> {
+  async preview(owner: Session, channel: Channel, scope: ViewScope, selected: Message[], cutoff: string, filters: Filters = {}): Promise<Preview> {
     const now = Date.now()
-    const targets: Message[] = []
-    for (const message of selected) {
-      const current = await this.provider.find(channel.id, message.id)
-      if (current) targets.push(current)
+    const live = this.provider.mode === 'discord'
+    let targets: Message[] = []
+    if (this.provider.mode === 'discord') {
+      if (selected.length > 250) throw new RequestError(400, 'A live preview can review up to 250 messages. Narrow the filters or selection.')
+      channel = await this.provider.authorize(channel.id, true)
+      const pins = await this.provider.pins(channel.id)
+      targets = selected.map(message => ({ ...message, pinned: message.pinned || pins.has(message.id) }))
+    } else {
+      for (const message of selected) {
+        const current = await this.provider.find(channel.id, message.id)
+        if (current) targets.push(current)
+      }
     }
     const candidates = targets.filter(message => !message.pinned)
-    const plan = planDeletion(candidates, now)
+    const plan = planDeletion(live ? candidates.map(({ id }) => ({ id, timestamp: new Date(messageAgeTimestamp(id)).toISOString() })) : candidates, now)
     const preview: Preview = {
       id: randomUUID(), scope, channelId: channel.id, channelName: channel.name,
       selected: selected.length, eligible: candidates.length, pinned: targets.length - candidates.length,
       missing: selected.length - targets.length, cutoff, expiresAt: now + 5 * 60_000,
       bulk: plan.filter(batch => batch.length > 1).reduce((count, batch) => count + batch.length, 0),
       individual: plan.filter(batch => batch.length === 1).length,
-      challenge: scope === 'channel' || (scope === 'matching' && candidates.length > 25) ? channel.name : null,
-      sample: targets.slice(0, 4).map(({ id, content, pinned }) => ({ id, content, pinned })),
+      challenge: live || scope === 'channel' || (scope === 'matching' && candidates.length > 25) ? channel.name : null,
+      sample: targets.slice(0, 4).map(({ id, content, pinned, embeds, embed }) => ({
+        id, content: content || (embeds?.[0] ?? embed)?.title || 'No text body', pinned,
+      })),
+      mode: this.provider.mode,
+      targetIds: live ? candidates.map(message => message.id) : undefined,
     }
     transact(this.db, () => {
       this.db.prepare('DELETE FROM previews WHERE expires_at <= ?').run(now)
       this.db.prepare('INSERT INTO previews VALUES (?, ?, ?, ?, ?, ?, NULL)').run(
-        preview.id, owner.id, channel.id, preview.expiresAt, JSON.stringify(preview), JSON.stringify(candidates.map(message => message.id)),
+        preview.id, owner.id, channel.id, preview.expiresAt, JSON.stringify(live ? { ...preview, sample: [], targetIds: undefined } : preview), JSON.stringify(candidates.map(message => message.id)),
       )
-      audit(this.db, 'Preview created', '#' + channel.name + ' · ' + preview.eligible + ' eligible fixture messages')
+      audit(this.db, live ? 'Live preview created' : 'Preview created', '#' + channel.name + ' · ' + preview.eligible + ' eligible messages')
     })
+    for (const [id, item] of this.draftFilters) if (item.expires <= now) this.draftFilters.delete(id)
+    if (live && scope === 'matching') this.draftFilters.set(preview.id, { expires: preview.expiresAt, filters })
     return preview
   }
 
   confirm(owner: Session, id: string, challenge: string, limitAccepted: boolean): Job {
+    let reviewedFilters: Filters | undefined
     const job = transact(this.db, () => {
       const row = this.db.prepare('SELECT * FROM previews WHERE id = ? AND session_id = ?').get(id, owner.id)
       if (!row) throw new RequestError(404, 'This preview does not exist for your session.')
@@ -69,24 +91,32 @@ export class DeletionJobs {
       if (Number(row.expires_at) <= Date.now()) throw new RequestError(409, 'This preview expired. Build a new preview.')
       const preview = JSON.parse(String(row.payload)) as Preview
       if (!preview.eligible) throw new RequestError(409, 'There are no eligible messages in this preview.')
-      if (!limitAccepted) throw new RequestError(400, 'Acknowledge the reviewed fixture deletion count.')
+      if (!limitAccepted) throw new RequestError(400, 'Acknowledge the reviewed deletion count.')
       if (preview.challenge && challenge.trim() !== preview.challenge) throw new RequestError(400, 'Type the channel name exactly.')
       if (preview.challenge && Date.now() - owner.issued_at > 15 * 60_000) {
-        throw new RequestError(403, 'Sign out and sign back in before confirming this broad operation.')
+        throw new RequestError(403, 'Sign out and sign back in before confirming this deletion.')
+      }
+      if (preview.mode === 'discord' && this.provider.mode !== 'discord') throw new RequestError(409, 'The preview belongs to a different workspace.')
+      if (this.provider.mode === 'discord' && preview.scope === 'matching') {
+        reviewedFilters = this.draftFilters.get(id)?.filters
+        if (!reviewedFilters) throw new RequestError(409, 'The reviewed search expired. Create a new preview.')
       }
       const job: Job = {
         id: randomUUID(), channelName: preview.channelName, state: 'queued',
         total: preview.eligible, deleted: 0, skipped: 0, failed: 0, cancelled: 0, failureDetails: [],
-        retryAt: null, revision: 1, createdAt: Date.now(),
+        retryAt: null, revision: 1, createdAt: Date.now(), mode: this.provider.mode,
       }
       this.db.prepare('INSERT INTO jobs VALUES (?, ?, ?, ?)').run(job.id, preview.channelId, owner.id, JSON.stringify(job))
       const insert = this.db.prepare('INSERT INTO job_targets(job_id, message_id, position) VALUES (?, ?, ?)')
       const ids = JSON.parse(String(row.candidates)) as string[]
       ids.forEach((messageId, index) => insert.run(job.id, messageId, index))
       this.db.prepare('UPDATE previews SET job_id = ? WHERE id = ?').run(job.id, id)
-      audit(this.db, 'Fixture deletion confirmed', '#' + preview.channelName + ' · ' + ids.length + ' fixed targets', job.id)
+      audit(this.db, this.provider.mode === 'discord' ? 'Live deletion confirmed' : 'Fixture deletion confirmed',
+        '#' + preview.channelName + ' · ' + ids.length + ' fixed targets', job.id)
       return job
     })
+    if (reviewedFilters) this.jobFilters.set(job.id, reviewedFilters)
+    this.draftFilters.delete(id)
     this.schedule()
     return job
   }
@@ -113,12 +143,14 @@ export class DeletionJobs {
     })
     this.publish(job)
     if (this.wait?.id === job.id) this.wait.controller.abort()
+    if (this.live?.id === job.id) this.live.controller.abort()
     return job
   }
 
   async close() {
     this.closing = true
     this.wait?.controller.abort()
+    this.live?.controller.abort()
     await this.processing
   }
 
@@ -144,17 +176,22 @@ export class DeletionJobs {
       .all(id).map(row => String(row.message_id))
   }
 
-  private finish(job: Job, state: Job['state']) {
+  private finish(job: Job, state: Job['state'], note?: string) {
     transact(this.db, () => {
+      const inFlight = this.db.prepare("UPDATE job_targets SET state = 'uncertain', reason = 'Dispatch interrupted' WHERE job_id = ? AND state = 'in_flight'").run(job.id).changes
       const count = this.db.prepare("UPDATE job_targets SET state = 'cancelled' WHERE job_id = ? AND state = 'pending'").run(job.id).changes
       job.cancelled += Number(count)
+      if (inFlight) job.uncertain = (job.uncertain ?? 0) + Number(inFlight)
       job.state = state
       job.retryAt = null
+      job.note = note ?? (inFlight ? 'The app stopped during a Discord request. Check the channel before starting another deletion.' : undefined)
       this.save(job)
-      audit(this.db, 'Fixture job ' + state.replaceAll('_', ' '),
-        '#' + job.channelName + ' · ' + job.deleted + ' deleted · ' + job.skipped + ' skipped · ' + job.failed + ' failed · ' + job.cancelled + ' stopped',
+      audit(this.db, (job.mode === 'discord' ? 'Live job ' : 'Fixture job ') + state.replaceAll('_', ' '),
+        '#' + job.channelName + ' · ' + job.deleted + ' deleted · ' + (job.bulkAcknowledged ?? 0) + ' bulk acknowledged · '
+        + job.skipped + ' skipped · ' + job.failed + ' failed · ' + (job.uncertain ?? 0) + ' uncertain · ' + job.cancelled + ' stopped',
         job.id)
     })
+    this.jobFilters.delete(job.id)
     this.publish(job)
     return job
   }
@@ -166,7 +203,8 @@ export class DeletionJobs {
         const next = this.rows().reverse().find(row => this.decode(row).state === 'queued')
         if (!next) break
         try {
-          await this.run(next)
+          if (this.provider.mode === 'discord') await this.runLive(next, this.provider)
+          else await this.runFixture(next, this.provider)
         } catch {
           this.finish(this.get(next.id), 'interrupted')
         }
@@ -174,7 +212,7 @@ export class DeletionJobs {
     }).finally(() => { this.processing = undefined })
   }
 
-  private async run(row: StoredJob) {
+  private async runFixture(row: StoredJob, provider: DiscordProvider & FixtureDeletionPort) {
     let job = this.decode(row)
     job.state = 'running'
     this.save(job)
@@ -182,7 +220,7 @@ export class DeletionJobs {
     const pending = this.pending(job.id)
     const available: Message[] = []
     for (const id of pending) {
-      const current = await this.provider.find(row.channel_id, id)
+      const current = await provider.find(row.channel_id, id)
       if (current) available.push(current)
     }
     job = this.get(job.id)
@@ -194,11 +232,11 @@ export class DeletionJobs {
       return groups
     })
     const missing = pending.filter(id => !seen.has(id))
-    if (missing.length) this.apply(job, row.channel_id, missing)
+    if (missing.length) this.applyFixture(job, row.channel_id, missing, provider)
     for (const batch of plan) {
       if (!this.dispatchAllowed(row, job)) return
       for (let attempt = 0; attempt < 3; attempt++) {
-        const retry = this.provider.retryDelay(row.channel_id, batch, attempt)
+        const retry = provider.retryDelay(row.channel_id, batch, attempt)
         if (retry === undefined) break
         job.state = 'rate_limited'
         job.retryAt = Date.now() + retry
@@ -220,10 +258,76 @@ export class DeletionJobs {
       }
       await delay(this.dispatchedDelay)
       job = this.get(job.id)
-      this.apply(job, row.channel_id, batch)
+      this.applyFixture(job, row.channel_id, batch, provider)
     }
     if (!this.dispatchAllowed(row, job)) return
     this.finish(job, job.failed || job.skipped ? 'completed_with_issues' : 'completed')
+  }
+
+  private async runLive(row: StoredJob, provider: LiveDiscordProvider) {
+    const controller = new AbortController()
+    this.live = { id: row.id, controller }
+    const job = this.get(row.id)
+    job.state = 'running'
+    this.save(job)
+    this.publish(job)
+    const canContinue = () => !this.closing && !controller.signal.aborted && this.get(row.id).state !== 'cancelling'
+      && this.sessionActive(row.owner_session)
+    try {
+      const note = await deleteLiveTargets(provider, {
+        channel: row.channel_id, jobId: row.id, ids: this.pending(row.id), filters: this.jobFilters.get(row.id),
+        signal: controller.signal, canContinue,
+        markDispatch: ids => this.markTargets(row.id, ids, 'in_flight'),
+        markPending: ids => this.markTargets(row.id, ids, 'pending'),
+        record: (ids, outcome, reason) => this.recordLive(row.id, ids, outcome, reason),
+        wait: async milliseconds => {
+          if (!canContinue()) return false
+          const current = this.get(row.id)
+          current.state = 'rate_limited'
+          current.retryAt = Date.now() + milliseconds
+          this.save(current)
+          this.publish(current)
+          await delay(milliseconds, undefined, { signal: controller.signal }).catch((error: NodeJS.ErrnoException) => {
+            if (error.name !== 'AbortError') throw error
+          })
+          if (!canContinue()) return false
+          current.state = 'running'
+          current.retryAt = null
+          this.save(current)
+          this.publish(current)
+          return true
+        },
+      })
+      const current = this.get(row.id)
+      if (current.state === 'cancelling') this.finish(current, 'cancelled', note)
+      else if (note || !canContinue()) this.finish(current, 'interrupted', note ?? 'The owner session or application stopped.')
+      else this.finish(current, current.skipped || current.failed || current.uncertain ? 'completed_with_issues' : 'completed')
+    } finally {
+      this.live = undefined
+    }
+  }
+
+  private markTargets(jobId: string, ids: string[], state: 'in_flight' | 'pending') {
+    const update = this.db.prepare('UPDATE job_targets SET state = ? WHERE job_id = ? AND message_id = ?')
+    transact(this.db, () => { for (const id of ids) update.run(state, jobId, id) })
+  }
+
+  private recordLive(jobId: string, ids: string[], outcome: TargetOutcome, reason?: string) {
+    const job = this.get(jobId)
+    const statement = this.db.prepare("UPDATE job_targets SET state = ?, reason = ? WHERE job_id = ? AND message_id = ? AND state IN ('pending', 'in_flight')")
+    transact(this.db, () => {
+      for (const id of ids) {
+        if (!statement.run(outcome, reason ?? null, jobId, id).changes) continue
+        job[outcome] = (job[outcome] ?? 0) + 1
+        if (reason && job.failureDetails.length < 10) job.failureDetails.push({ id, reason })
+      }
+      this.save(job)
+    })
+    this.publish(job)
+  }
+
+  private sessionActive(id: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND expires_at > ?').get(id, Date.now()))
   }
 
   private dispatchAllowed(row: StoredJob, job: Job) {
@@ -231,18 +335,18 @@ export class DeletionJobs {
       this.finish(job, this.closing ? 'interrupted' : 'cancelled')
       return false
     }
-    if (!this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND expires_at > ?').get(row.owner_session, Date.now())) {
+    if (!this.sessionActive(row.owner_session)) {
       this.finish(job, 'interrupted')
       return false
     }
     return true
   }
 
-  private apply(job: Job, channelId: string, batch: string[]) {
+  private applyFixture(job: Job, channelId: string, batch: string[], provider: FixtureDeletionPort) {
     const update = this.db.prepare('UPDATE job_targets SET state = ?, reason = ? WHERE job_id = ? AND message_id = ?')
     transact(this.db, () => {
       for (const id of batch) {
-        const result = this.provider.remove(channelId, id)
+        const result = provider.remove(channelId, id)
         update.run(result.state, result.reason ?? null, job.id, id)
         job[result.state]++
         if (result.state === 'failed' && job.failureDetails.length < 10) {

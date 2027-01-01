@@ -1,6 +1,6 @@
 import { AudioLines, Bot, FileText, Link2, Music, Pin, Video } from 'lucide-react'
 import type { Author, Message } from '../shared/model.ts'
-import { safeFixtureMedia } from '../shared/messages.ts'
+import { safeDiscordMedia, safeFixtureMedia } from '../shared/messages.ts'
 
 const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -8,16 +8,19 @@ export function formatTime(value: string | number) {
   return timestamp.format(new Date(value))
 }
 
-export function Brand() {
+export function Brand({ live = false }: { live?: boolean }) {
   return <div className="brand">
     <div className="brand-mark"><AudioLines size={22} strokeWidth={2.4} /></div>
-    <div><strong>Stoner Joe</strong><small>DISCORD CONTROL CENTER</small></div>
+    <div><strong>{live ? 'RetroJoe' : 'Stoner Joe'}</strong><small>DISCORD CONTROL CENTER</small></div>
   </div>
 }
 
 export function Avatar({ author }: { author: Author }) {
+  const avatar = safeDiscordMedia(author.avatarUrl, 'avatar')
+  if (avatar) return <span className="avatar avatar-live" aria-hidden><img src={avatar} alt="" loading="lazy" referrerPolicy="no-referrer" /></span>
   if (author.kind === 'bot') return <span className="avatar avatar-bot" aria-hidden><Bot size={19} /></span>
   if (author.kind === 'webhook') return <span className="avatar avatar-webhook" aria-hidden><Link2 size={17} /></span>
+  if (author.color === 7) return <span className="avatar avatar-live" aria-hidden>{author.initials}</span>
   return <span className={'avatar avatar-human avatar-' + author.color} aria-hidden>
     <span>{author.initials}</span>
   </span>
@@ -49,20 +52,22 @@ export function MessageRow({ message, selected, onSelect, showMedia }: {
         <time dateTime={message.timestamp}>{formatTime(message.timestamp)}</time>
       </div>
       <div className="message-text">{message.content}{message.edited && <span className="edited"> (edited)</span>}</div>
-      {message.embed && <div className="embed">
-        <strong>{message.embed.title}</strong>
-        <div>{message.embed.description}</div>
-        <small>{message.embed.footer}</small>
-      </div>}
+      {(message.embeds ?? (message.embed ? [message.embed] : [])).map((embed, index) => <div className="embed" key={index}>
+        <strong>{embed.title}</strong>
+        <div>{embed.description}</div>
+        <small>{embed.footer}</small>
+      </div>)}
       {message.attachments.map(item => {
-        const url = safeFixtureMedia(item.url)
+        const url = safeFixtureMedia(item.url) ?? safeDiscordMedia(item.url, 'attachment')
         const Icon = item.kind === 'audio' ? Music : item.kind === 'video' ? Video : FileText
         return url && item.kind === 'image' && showMedia
           ? <a className="image-attachment" href={url} target="_blank" rel="noreferrer" key={item.name}>
-            <img src={url} alt={'Attachment ' + item.name} loading="lazy" />
+            <img src={url} alt={'Attachment ' + item.name} loading="lazy" referrerPolicy="no-referrer" />
             <span>{item.name}</span>
           </a>
-          : <div className="file-attachment" key={item.name}>
+          : url ? <a className="file-attachment" href={url} target="_blank" rel="noreferrer" key={item.name}>
+            <Icon size={16} /><span>{item.name}</span><small>{item.size}</small>
+          </a> : <div className="file-attachment" key={item.name}>
             <Icon size={16} /><span>{item.name}</span><small>{item.size}</small>
           </div>
       })}

@@ -2,9 +2,11 @@ import Fastify from 'fastify'
 import { extname, join, resolve } from 'node:path'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { version } from '../shared/model.ts'
-import type { Activity, Filters, Job, Selection, Status } from '../shared/model.ts'
+import type { Activity, Filters, Job, PageSize, Selection, Status } from '../shared/model.ts'
 import { ownerAuth } from './auth.ts'
-import { claimRuntime, openDatabase } from './database.ts'
+import { bindWorkspace, claimRuntime, openDatabase } from './database.ts'
+import { botTransport, connectRetroJoe, publicDiscordError } from './discord.ts'
+import type { DiscordTransport, LiveDiscordProvider } from './discord.ts'
 import { DeletionJobs } from './jobs.ts'
 import { fixtureProvider } from './provider.ts'
 import { HistoryViews, RequestError } from './views.ts'
@@ -21,6 +23,7 @@ const filters = schema({
   authorId: identifier, authorKind: choice('human', 'bot', 'webhook'), keyword: text(300),
   after: dateTime, before: dateTime, type: choice('default', 'system'),
   attachment: choice('image', 'file', 'audio', 'video'), pinned: { type: 'boolean' },
+  pageSize: { type: 'integer', enum: [12, 25, 50, 100] },
 }, [])
 const channelParams = schema({ channel: identifier })
 const jobParams = schema({ id: uuid })
@@ -31,6 +34,8 @@ interface Options {
   dispatchDelay?: number
   rateLimitDelay?: number
   staticRoot?: string
+  discordToken?: string
+  discordTransport?: DiscordTransport
 }
 
 export async function createApp(config: Config, options: Options) {
@@ -41,24 +46,39 @@ export async function createApp(config: Config, options: Options) {
   })
   const db = openDatabase(options.databasePath)
   let release: ReturnType<typeof claimRuntime> | undefined
-  let provider: ReturnType<typeof fixtureProvider>
+  let provider: ReturnType<typeof fixtureProvider> | LiveDiscordProvider
   let jobs: DeletionJobs
   try {
     release = claimRuntime(db)
-    provider = fixtureProvider(db, options.rateLimitDelay)
+    if (config.provider === 'discord') {
+      provider = await connectRetroJoe(config, options.discordTransport ?? botTransport(options.discordToken ?? ''))
+      bindWorkspace(db, 'discord:' + config.botId + ':' + config.guildId)
+    } else {
+      bindWorkspace(db, 'fixture')
+      provider = fixtureProvider(db, options.rateLimitDelay)
+    }
     jobs = new DeletionJobs(db, provider, options.dispatchDelay)
   } catch (error) {
     release?.()
     db.close()
     throw error
   }
-  const auth = ownerAuth(db, options.accessKey)
-  const views = new HistoryViews(provider)
+  const live = provider.mode === 'discord' ? provider : undefined
+  const auth = ownerAuth(db, options.accessKey, Boolean(live))
+  const views = new HistoryViews(provider, live?.scanLimit, live ? id => live.authorize(id) : undefined)
   const hosts = new Set([config.host + ':' + config.port, 'localhost:' + config.port])
-  const channels = new Map((await provider.catalog()).flatMap(guild => guild.channels).map(channel => [channel.id, channel]))
+  const channels = new Map(live ? [] : (await provider.catalog()).flatMap(guild => guild.channels).map(channel => [channel.id, channel] as const))
   const closeStreams = new Set<() => void>()
 
-  function channelFor(id: string) {
+  async function channelFor(id: string) {
+    if (live) {
+      try {
+        return await live.authorize(id)
+      } catch (error) {
+        views.clearChannel(id)
+        throw error
+      }
+    }
     const channel = channels.get(id)
     if (!channel) throw new RequestError(404, 'Channel not found.')
     if (!channel.readable) throw new RequestError(403, 'The fixture bot cannot read this channel.')
@@ -70,7 +90,9 @@ export async function createApp(config: Config, options: Options) {
     reply.header('referrer-policy', 'no-referrer')
     reply.header('x-frame-options', 'DENY')
     reply.header('content-security-policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'" +
+      (live ? ' https://cdn.discordapp.com https://media.discordapp.net' : '') +
+      "; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     if (!hosts.has(request.headers.host ?? '')) throw new RequestError(403, 'This dashboard is restricted to its loopback address.')
     if (request.url.startsWith('/api/')) reply.header('cache-control', 'no-store')
     if (request.method === 'POST' &&
@@ -79,9 +101,10 @@ export async function createApp(config: Config, options: Options) {
     }
   })
   app.setErrorHandler((error, _request, reply) => {
-    const code = error && typeof error === 'object' && 'statusCode' in error ? error.statusCode : undefined
-    const statusCode = typeof code === 'number' && code >= 400 && code < 500 ? code : 500
-    const message = error instanceof RequestError ? error.message
+    const safe = publicDiscordError(error)
+    const code = safe && typeof safe === 'object' && 'statusCode' in safe ? safe.statusCode : undefined
+    const statusCode = typeof code === 'number' && code >= 400 && (code < 500 || safe instanceof RequestError) ? code : 500
+    const message = safe instanceof RequestError ? safe.message
       : statusCode < 500 ? 'Invalid request.' : 'The local Control Center could not complete the request.'
     void reply.code(statusCode).send({ message })
   })
@@ -90,20 +113,22 @@ export async function createApp(config: Config, options: Options) {
     await jobs.close()
   })
   app.addHook('onClose', async () => {
+    views.close()
     try { release() } finally { db.close() }
   })
 
-  const status: Status = { mode: 'fixture', version, liveDiscord: false, database: 'ready', worker: 'ready' }
+  const status: Status = { mode: provider.mode, version, liveDiscord: Boolean(live), database: 'ready', worker: 'ready',
+    bot: live?.bot, deleteEnabled: live?.deleteEnabled }
   app.get('/api/health', async () => {
     db.prepare('SELECT 1').get()
     return { status: 'ok', mode: status.mode, version }
   })
   app.get('/api/v1/session', async request => {
     const owner = auth.session(request)
-    return owner ? { authenticated: true, csrf: owner.csrf } : { authenticated: false }
+    return owner ? { authenticated: true, csrf: owner.csrf, mode: status.mode } : { authenticated: false, mode: status.mode }
   })
   app.post<{ Body: { key: string } }>('/api/v1/session', { schema: { body: schema({ key: text(128) }) } },
-    async (request, reply) => auth.login(request, reply, request.body.key))
+    async (request, reply) => ({ ...await auth.login(request, reply, request.body.key), mode: status.mode }))
   app.post('/api/v1/logout', async (request, reply) => auth.logout(reply, auth.require(request, true)))
   app.get('/api/v1/status', async request => {
     auth.require(request)
@@ -113,26 +138,34 @@ export async function createApp(config: Config, options: Options) {
     auth.require(request)
     return provider.catalog()
   })
-  app.post<{ Params: { channel: string }; Body: Filters }>('/api/v1/channels/:channel/views',
+  app.get<{ Params: { channel: string } }>('/api/v1/channels/:channel', { schema: { params: channelParams } }, async request => {
+    auth.require(request)
+    return channelFor(request.params.channel)
+  })
+  app.post<{ Params: { channel: string }; Body: Filters & { pageSize?: PageSize } }>('/api/v1/channels/:channel/views',
     { schema: { params: channelParams, body: filters } }, async request => {
       const owner = auth.require(request, true)
-      const channel = channelFor(request.params.channel)
-      const query = { ...request.body, keyword: request.body.keyword?.trim() }
+      const channel = await channelFor(request.params.channel)
+      const { pageSize, ...filter } = request.body
+      const query = { ...filter, keyword: filter.keyword?.trim() }
+      if (live && !live.bot.messageContent && (query.keyword || query.attachment)) {
+        throw new RequestError(403, 'RetroJoe’s Message Content flag is unavailable. Content and attachment filters are disabled.')
+      }
       if (query.after) query.after = new Date(query.after).toISOString()
       if (query.before) query.before = new Date(query.before).toISOString()
       if (query.after && query.before && query.after >= query.before) throw new RequestError(400, 'Choose a valid date range.')
-      return views.open(owner.id, channel.id, query)
+      return views.open(owner.id, channel.id, query, pageSize)
     })
   app.get<{ Params: { channel: string }; Querystring: { view: string; cursor: string } }>('/api/v1/channels/:channel/messages',
-    { schema: { params: channelParams, querystring: schema({ view: uuid, cursor: identifier }) } }, async request => {
+    { schema: { params: channelParams, querystring: schema({ view: uuid, cursor: uuid }) } }, async request => {
       const owner = auth.require(request)
-      const channel = channelFor(request.params.channel)
+      const channel = await channelFor(request.params.channel)
       return views.older(views.require(owner.id, request.query.view, channel.id), request.query.cursor)
     })
   app.get<{ Params: { channel: string }; Querystring: { view: string; anchor: string; endpoint: string } }>('/api/v1/channels/:channel/range',
     { schema: { params: channelParams, querystring: schema({ view: uuid, anchor: identifier, endpoint: identifier }) } }, async request => {
       const owner = auth.require(request)
-      const channel = channelFor(request.params.channel)
+      const channel = await channelFor(request.params.channel)
       return views.range(views.require(owner.id, request.query.view, channel.id), request.query.anchor, request.query.endpoint)
     })
   app.post<{ Body: { channelId: string; viewId: string; selection: Selection } }>('/api/v1/deletion-previews',
@@ -140,11 +173,11 @@ export async function createApp(config: Config, options: Options) {
       selection: schema({ scope: choice('explicit', 'loaded', 'matching', 'channel'), ids: { type: 'array', maxItems: 1600, items: identifier } }),
     }) } }, async request => {
       const owner = auth.require(request, true)
-      const channel = channelFor(request.body.channelId)
+      const channel = await channelFor(request.body.channelId)
       const view = views.require(owner.id, request.body.viewId, channel.id)
       const selected = views.resolve(view, request.body.selection)
       if (!selected.length) throw new RequestError(400, 'Select at least one message first.')
-      return jobs.preview(owner, channel, request.body.selection.scope, selected, view.cutoff)
+      return jobs.preview(owner, channel, request.body.selection.scope, selected, view.cutoff, view.filters)
     })
   app.post<{ Body: { previewId: string; challenge: string; acknowledged: boolean } }>('/api/v1/deletion-jobs',
     { schema: { body: schema({ previewId: uuid, challenge: text(100), acknowledged: { type: 'boolean' } }) } }, async (request, reply) => {

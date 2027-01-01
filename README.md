@@ -1,22 +1,40 @@
-# Stoner Joe Discord Control Center
+# Discord Control Center
 
-An independent Discord administration dashboard for OCJ Productions. Version 0.1.0 runs locally with disposable Discord fixtures and supports browsing, filtering, selecting, previewing and deleting fixture messages.
+An independent Discord administration dashboard for OCJ Productions. Version 0.2.0 supports local live message management through **RetroJoe** and keeps a separate fixture workspace.
 
 | Project | Local evaluation |
 | --- | --- |
 | Owner | David / OLDCOOT / OCJ Productions |
 | Project architect | Joe (ChatGPT) |
 | Development agent | Silas (Codex) |
-| Version | `0.1.0` |
+| Version | `0.2.0` |
 | Intended production host | JoeBot2 |
-| Status | Assignment 002 ready for local acceptance |
+| Status | Assignment 003 ready for owner verification against Discord |
 
-## Start on Windows
+## Start RetroJoe on Windows
 
-In PowerShell from this directory, use Node.js 22.17 or newer on an actively supported release line.
+Use PowerShell from this directory with an actively supported Node.js release at or above 22.17. Enable Discord Developer Mode to copy the **server ID** and, later, the **Palworld relay channel ID**. Copy the RetroJoe **Application ID** from the Developer Portal. These IDs are distinct from the token.
 
 ```powershell
 npm.cmd ci
+.\Start-RetroJoe.ps1 -ApplicationId 'YOUR_RETROJOE_APPLICATION_ID' -GuildId 'YOUR_DISCORD_SERVER_ID'
+```
+
+Enter the existing RetroJoe token at the script's **masked local prompt**. Leave it out of chat, screenshots, command arguments, `.env`, and Git. If it is on the other computer, use your approved password manager or secure local transfer. A rejected token is a stop condition for owner review.
+
+Open [http://127.0.0.1:4321](http://127.0.0.1:4321), then sign in with the **dashboard key** in `.data\retrojoe\local-access.txt`. This first run is read-only. Check **Settings** for the verified bot, approved server and Message Content flag. The server binds only to loopback. Stop it with Ctrl+C in the startup terminal.
+
+After the read-only checks in the [live acceptance checklist](docs/HANDOFF.md#live-owner-acceptance-checklist), restart with the one channel approved for deletion.
+
+```powershell
+.\Start-RetroJoe.ps1 -ApplicationId 'YOUR_RETROJOE_APPLICATION_ID' -GuildId 'YOUR_DISCORD_SERVER_ID' -DeleteChannelId 'YOUR_PALWORLD_RELAY_CHANNEL_ID'
+```
+
+The write option enables previews and owner-confirmed operations for the specified channel IDs. Each live confirmation requires a fresh owner session, the exact channel name and acknowledgement of the fixed selection. Discord deletions are permanent.
+
+## Start fixture mode on Windows
+
+```powershell
 npm.cmd run preview
 ```
 
@@ -26,10 +44,14 @@ Try `#general` in **OCJ Productions**. Load multiple pages and Shift-click a ran
 
 - `npm.cmd run dev` builds the frontend once and watches backend code. After changing frontend files, restart the command to rebuild and serve the new bundle.
 - `npm.cmd run build` runs TypeScript checking and builds the dashboard. `npm.cmd start` serves that build.
-- `npm.cmd test` runs the fixture and API checks. `npm.cmd run test:browser` runs the Playwright suite with installed Microsoft Edge on Windows and an isolated fixture database. Override `JOE_E2E_BROWSER` to use a different installed Playwright channel.
-- Configuration can come from PowerShell environment variables or a local `.env` file. `JOE_PORT` defaults to `4317` and `JOE_DATA_DIR` to `.data`. To evaluate a fresh fixture set, set a different `JOE_DATA_DIR` before starting. Run only one instance per data directory. The server accepts only loopback traffic and the fixture provider.
+- `npm.cmd test` runs fixture and mocked Discord tests. `npm.cmd run test:browser` runs the Playwright suite with installed Microsoft Edge on Windows and an isolated fixture database. Override `JOE_E2E_BROWSER` to use a different installed Playwright channel.
+- Fixture port defaults to `4317` and data directory to `.data`. RetroJoe uses `4321` and `.data/retrojoe`. The launcher's `-Port` can pick a different loopback port. `JOE_DISCORD_SCAN_LIMIT` defaults to 5,000 messages per view. If a search reaches the cap, narrow the date range or review the already-loaded rows.
 
-Never share the local access file or supply Discord credentials to this version. A LAN/production configuration requires approved HTTPS ingress, production owner authentication, credential custody, Discord permission and intent verification, and separate live-write authorization. See [Handoff](docs/HANDOFF.md).
+## Search and deletion scope
+
+Search scans official channel history and matches message and embed text. In a large or sparse channel, use **Scan older** or enter a date range. **Select all matching** requires a complete scan for that search. **Select entire channel** requires a complete channel scan without date bounds. **Select loaded messages** covers the pages already opened in this view. Select **12, 25, 50 or 100** rows per page. Choose Bot, Webhook or Human before choosing an author to narrow the author list.
+
+The catalog includes accessible message channels and active threads. An accessible archived thread can be opened by ID. Archived or locked threads remain read-only. Live previews support up to 250 targets. Discord bulk acknowledgements are reported separately from individual deletes. Uncertain requests stop the job for review.
 
 <details>
 <summary>Fixture artwork provenance</summary>

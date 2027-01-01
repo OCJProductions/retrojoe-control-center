@@ -4,16 +4,16 @@ import {
   Activity as ActivityIcon, ChevronDown, ChevronRight, CircleHelp, FlaskConical, Hash, LayoutList,
   LockKeyhole, LogOut, Megaphone, PanelLeft, Radio, RefreshCw, Server, Settings, ShieldCheck,
 } from 'lucide-react'
-import type { Activity, Channel, Guild, Job, Status } from '../shared/model.ts'
+import type { Activity, Channel, Guild, Job, Status, WorkspaceMode } from '../shared/model.ts'
 import { api, errorMessage, useSessionToken } from './api.ts'
 import { JobPanel, jobLabels } from './Jobs.tsx'
 import { MessageManager } from './MessageManager.tsx'
 import { Brand, formatTime } from './ui.tsx'
 
-type SessionInfo = { authenticated: boolean; csrf?: string }
+type SessionInfo = { authenticated: boolean; csrf?: string; mode?: WorkspaceMode }
 type Tab = 'messages' | 'activity' | 'settings'
 
-function SignIn({ onSignIn }: { onSignIn: (data: SessionInfo) => void }) {
+function SignIn({ onSignIn, live }: { onSignIn: (data: SessionInfo) => void; live: boolean }) {
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -31,10 +31,10 @@ function SignIn({ onSignIn }: { onSignIn: (data: SessionInfo) => void }) {
   }
   return <main className="entry">
     <section className="panel login-card">
-      <Brand />
-      <span className="environment"><FlaskConical size={14} /> Fixture mode</span>
+      <Brand live={live} />
+      <span className="environment">{live ? <Radio size={14} /> : <FlaskConical size={14} />} {live ? 'Live Discord' : 'Fixture mode'}</span>
       <h1>Owner sign-in</h1>
-      <p>Enter the key in <code>.data/local-access.txt</code> to open the local dashboard.</p>
+      <p>Enter the owner key from <code>{live ? '.data/retrojoe/local-access.txt' : '.data/local-access.txt'}</code>.</p>
       <form onSubmit={event => void submit(event)}>
         <label className="field">Local access key<input type="password" value={key}
           autoComplete="current-password" required maxLength={128} onChange={event => setKey(event.target.value)} /></label>
@@ -58,20 +58,24 @@ export function App() {
     api<SessionInfo>('/session', { signal: controller.signal }).then(applySession, error => {
       if (!controller.signal.aborted) setSessionError(errorMessage(error))
     })
-    const expired = () => applySession({ authenticated: false })
+    const expired = () => { useSessionToken(); setSession(value => ({ authenticated: false, mode: value?.mode })) }
     window.addEventListener('joe-session-expired', expired)
     return () => { controller.abort(); window.removeEventListener('joe-session-expired', expired) }
   }, [])
+  useEffect(() => {
+    document.title = (session?.mode === 'discord' ? 'RetroJoe' : 'Stoner Joe') + ' · Discord Control Center'
+  }, [session?.mode])
 
   if (session === null) return <main className="entry"><section className="panel login-card">
     <Brand /><p role="status">{sessionError || 'Connecting to the local dashboard…'}</p>
     {sessionError && <button className="button" onClick={() => window.location.reload()}>Retry</button>}
   </section></main>
-  if (!session.authenticated) return <SignIn onSignIn={applySession} />
-  return <Dashboard onSignOut={() => applySession({ authenticated: false })} />
+  const live = session.mode === 'discord'
+  if (!session.authenticated) return <SignIn onSignIn={applySession} live={live} />
+  return <Dashboard live={live} onSignOut={() => applySession({ authenticated: false, mode: session.mode })} />
 }
 
-function Dashboard({ onSignOut }: { onSignOut: () => void }) {
+function Dashboard({ onSignOut, live }: { onSignOut: () => void; live: boolean }) {
   const [guilds, setGuilds] = useState<Guild[]>([])
   const [guildId, setGuildId] = useState('')
   const [channelId, setChannelId] = useState('')
@@ -84,6 +88,8 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   const [error, setError] = useState('')
   const [showMedia, setShowMedia] = useState(() => localStorage.getItem('joe-media') !== 'off')
   const [compact, setCompact] = useState(() => localStorage.getItem('joe-density') === 'compact')
+  const [openChannelId, setOpenChannelId] = useState('')
+  const [openingChannel, setOpeningChannel] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -123,6 +129,25 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
     setMenu(false)
   }
 
+  async function openChannel(event: FormEvent) {
+    event.preventDefault()
+    if (!guild || !openChannelId.trim()) return
+    setOpeningChannel(true)
+    setError('')
+    try {
+      const opened = await api<Channel>('/channels/' + encodeURIComponent(openChannelId.trim()))
+      setGuilds(current => current.map(item => item.id !== guild.id || item.channels.some(channel => channel.id === opened.id)
+        ? item : { ...item, channels: [...item.channels, opened] }))
+      setOpenChannelId('')
+      setChannelId(opened.id)
+      selectTab('messages')
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setOpeningChannel(false)
+    }
+  }
+
   async function signOut() {
     try {
       await api('/logout', { method: 'POST' })
@@ -136,7 +161,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   return <div className={'app-shell' + (compact ? ' compact' : '')}>
     {menu && <button className="nav-overlay" aria-label="Close navigation" onClick={() => setMenu(false)} />}
     <aside className={'sidebar' + (menu ? ' mobile-open' : '')}>
-      <Brand />
+      <Brand live={live} />
       <div className="sidebar-scroll">
         <label className="server-select">
           <span className="guild-avatar">{guild?.initials || 'SJ'}</span>
@@ -154,6 +179,11 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         </nav>
         <nav className="channel-nav" aria-label="Channels">
           <p className="nav-heading">CHANNELS</p>
+          {live && <form className="channel-lookup" onSubmit={event => void openChannel(event)}>
+            <input aria-label="Discord channel or thread ID" placeholder="Channel or thread ID" inputMode="numeric" pattern="[0-9]{17,20}"
+              value={openChannelId} onChange={event => setOpenChannelId(event.target.value)} />
+            <button className="button" type="submit" disabled={openingChannel || !openChannelId.trim()}>Open</button>
+          </form>}
           {[...categories].map(([category, entries]) => <div key={category} className="category">
             <button className="category-heading" aria-expanded={!collapsed.has(category)} onClick={() => setCollapsed(previous => {
               const next = new Set(previous)
@@ -183,16 +213,17 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
           <span>Workspace</span><ChevronRight size={14} /><strong>{tabName}</strong>
         </div>
         <div className="topbar-status">
-          <span className="environment"><FlaskConical size={14} /> Fixture mode</span>
-          <span className={'connection' + (status ? '' : ' offline')}><span className="dot" />{status ? 'Local online' : 'Connecting'}</span>
+          <span className="environment">{live ? <Radio size={14} /> : <FlaskConical size={14} />} {live ? 'Live Discord' : 'Fixture mode'}</span>
+          <span className={'connection' + (status ? '' : ' offline')}><span className="dot" />{status ? (live ? 'Bot verified at startup' : 'Local online') : 'Connecting'}</span>
         </div>
       </header>
       <main className="main">
         {error && <p role="alert" className="error banner">{error}</p>}
         {tab === 'messages' && channel && guild && <MessageManager key={channel.id} channel={channel} guildName={guild.name}
-          refreshToken={refreshToken} showMedia={showMedia} onJob={setJob} jobPanel={jobPanel} />}
+          refreshToken={refreshToken} showMedia={showMedia} onJob={setJob} jobPanel={jobPanel}
+          live={live} messageContent={!live || Boolean(status?.bot?.messageContent)} />}
         {tab === 'messages' && !channel && <div className="empty"><Server size={24} /><strong>Loading the local server catalog</strong></div>}
-        {tab === 'activity' && <ActivityPage jobPanel={jobPanel} showJob={setJob} />}
+        {tab === 'activity' && <ActivityPage live={live} jobPanel={jobPanel} showJob={setJob} />}
         {tab === 'settings' && <SettingsPage status={status} compact={compact} showMedia={showMedia}
           changeCompact={value => { setCompact(value); localStorage.setItem('joe-density', value ? 'compact' : 'comfortable') }}
           changeMedia={value => { setShowMedia(value); localStorage.setItem('joe-media', value ? 'on' : 'off') }} />}
@@ -201,7 +232,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   </div>
 }
 
-function ActivityPage({ jobPanel, showJob }: { jobPanel: ReactNode; showJob: (job: Job) => void }) {
+function ActivityPage({ live, jobPanel, showJob }: { live: boolean; jobPanel: ReactNode; showJob: (job: Job) => void }) {
   const [events, setEvents] = useState<Activity[]>([])
   const [jobs, setJobs] = useState<Job[]>([])
   const [refresh, setRefresh] = useState(0)
@@ -219,18 +250,19 @@ function ActivityPage({ jobPanel, showJob }: { jobPanel: ReactNode; showJob: (jo
   }, [refresh])
   return <>
     <header className="page-title"><div><div className="eyebrow">ADMINISTRATION</div><h1>Activity Log</h1>
-      <p>Owner actions and simulated deletion results.</p></div>
+      <p>{live ? 'Owner actions and live Discord deletion results.' : 'Owner actions and simulated deletion results.'}</p></div>
       <button className="button" onClick={() => setRefresh(value => value + 1)} disabled={loading}><RefreshCw size={16} /> Refresh</button>
     </header>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="manager-layout"><div className="workspace">
       <section className="panel">
-        <div className="panel-header"><div><h2>Recent operations</h2><p>Local fixture deletion jobs</p></div><FlaskConical size={18} /></div>
+        <div className="panel-header"><div><h2>Recent operations</h2><p>{live ? 'Confirmed Discord deletion jobs' : 'Local fixture deletion jobs'}</p></div>
+          {live ? <Radio size={18} /> : <FlaskConical size={18} />}</div>
         {jobs.length ? jobs.map(item => <div key={item.id} className="activity-row"><div><strong>#{item.channelName}</strong>
           <small>{formatTime(item.createdAt)} · {item.total} targets</small></div>
           <span className="count-pill">{jobLabels[item.state]}</span>
           <button className="button" onClick={() => showJob(item)}>View</button></div>)
-          : <div className="empty"><ActivityIcon size={23} />{loading ? 'Loading operations…' : 'No fixture jobs yet.'}</div>}
+          : <div className="empty"><ActivityIcon size={23} />{loading ? 'Loading operations…' : 'No deletion jobs yet.'}</div>}
       </section>
       <section className="panel">
         <div className="panel-header"><div><h2>Audit events</h2><p>Latest local actions</p></div><ActivityIcon size={18} /></div>
@@ -245,16 +277,23 @@ function SettingsPage({ status, compact, showMedia, changeCompact, changeMedia }
   status: Status | null; compact: boolean; showMedia: boolean
   changeCompact: (value: boolean) => void; changeMedia: (value: boolean) => void
 }) {
+  const live = status?.mode === 'discord'
   return <>
     <header className="page-title"><div><div className="eyebrow">ADMINISTRATION</div><h1>Settings</h1>
       <p>Local connection status and dashboard preferences.</p></div></header>
     <div className="settings-layout">
       <section className="panel">
-        <div className="panel-header"><div><h2>Connection</h2><p>Stoner Joe Control Center</p></div><Radio size={18} /></div>
+        <div className="panel-header"><div><h2>Connection</h2><p>{live ? 'RetroJoe Control Center' : 'Stoner Joe fixture workspace'}</p></div><Radio size={18} /></div>
         <dl className="settings-list">
           <div><dt>Version</dt><dd>{status?.version ?? 'Unavailable'}</dd></div>
-          <div><dt>Discord provider</dt><dd>Simulated fixtures</dd></div>
-          <div><dt>Live Discord</dt><dd><span className="count-pill">Disabled</span></dd></div>
+          <div><dt>Discord provider</dt><dd>{live ? 'Discord Bot REST' : 'Simulated fixtures'}</dd></div>
+          <div><dt>Live Discord</dt><dd><span className="count-pill">{live ? 'Verified at startup' : 'Disabled'}</span></dd></div>
+          {status?.bot && <>
+            <div><dt>Bot identity</dt><dd>{status.bot.name} · {status.bot.id}</dd></div>
+            <div><dt>Approved server</dt><dd>{status.bot.guildId}</dd></div>
+            <div><dt>Message Content</dt><dd>{status.bot.messageContent ? 'Flag reported' : 'Flag unavailable'}</dd></div>
+            <div><dt>Live deletion</dt><dd>{status.deleteEnabled ? 'Allowlisted channels' : 'Disabled'}</dd></div>
+          </>}
           <div><dt>Database</dt><dd>{status ? 'SQLite ready' : 'Unavailable'}</dd></div>
           <div><dt>Job worker</dt><dd>{status ? 'Ready' : 'Unavailable'}</dd></div>
           <div><dt>Network</dt><dd>Loopback only</dd></div>
@@ -262,13 +301,13 @@ function SettingsPage({ status, compact, showMedia, changeCompact, changeMedia }
       </section>
       <section className="panel">
         <div className="panel-header"><div><h2>Display</h2><p>Saved for this browser</p></div><Settings size={18} /></div>
-        <label className="setting-toggle"><span><strong>Inline image previews</strong><small>Show fixture attachments in the message list.</small></span>
+        <label className="setting-toggle"><span><strong>Inline image previews</strong><small>Show image attachments in the message list.</small></span>
           <input className="check" type="checkbox" checked={showMedia} onChange={event => changeMedia(event.target.checked)} /></label>
         <label className="setting-toggle"><span><strong>Compact rows</strong><small>Reduce the space between messages.</small></span>
           <input className="check" type="checkbox" checked={compact} onChange={event => changeCompact(event.target.checked)} /></label>
-        <div className="setting-toggle"><span><strong>Pinned-message protection</strong><small>Pins are excluded from simulated deletion.</small></span><ShieldCheck size={20} /></div>
+        <div className="setting-toggle"><span><strong>Pinned-message protection</strong><small>Pins are excluded and checked before deletion.</small></span><ShieldCheck size={20} /></div>
       </section>
     </div>
-    <p className="settings-note"><CircleHelp size={17} /> This workspace uses local, disposable data for evaluation.</p>
+    <p className="settings-note"><CircleHelp size={17} /> {live ? 'Live deletion requires an approved channel and owner confirmation.' : 'This workspace uses local, disposable data for evaluation.'}</p>
   </>
 }

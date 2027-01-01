@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 · 2027-01-01
+
+- Added the loopback RetroJoe Bot REST workspace with local masked token setup, approved server identity, effective channel permission checks and a separate write allowlist.
+- Added live channel history, bounded searches, immutable deletion previews, Discord rate-limit and pin rechecks, cancellation and distinct bulk/uncertain outcomes.
+- Narrowed author choices by source and added 12, 25, 50 and 100 rows per page. Preserved the separate fixture workflow and added mock Discord tests.
+
 ## 0.1.0 · 2027-01-01
 
 - Shipped a loopback-only React/Fastify dashboard with local owner sign-in, SQLite fixtures, health reporting and display settings.

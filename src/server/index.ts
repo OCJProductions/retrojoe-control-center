@@ -5,13 +5,16 @@ import { localAccessKey } from './auth.ts'
 import { readConfig } from './config.ts'
 
 try {
+  const discordToken = process.env.JOE_PROVIDER === 'discord' ? process.env.JOE_DISCORD_TOKEN : undefined
   if (existsSync('.env')) process.loadEnvFile('.env')
+  delete process.env.JOE_DISCORD_TOKEN
   const config = readConfig()
   if (!existsSync(resolve('dist/index.html'))) throw new Error('Build the dashboard first with npm run build:web.')
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 })
   const app = await createApp(config, {
     accessKey: localAccessKey(config.dataDir),
     databasePath: join(config.dataDir, 'control-center.sqlite'),
+    discordToken: config.provider === 'discord' ? discordToken : undefined,
   })
   let address: string
   try {
@@ -20,8 +23,8 @@ try {
     await app.close()
     throw error
   }
-  console.log('Stoner Joe Control Center · ' + address)
-  console.log('Fixture mode. Read the local access key from ' + join(config.dataDir, 'local-access.txt'))
+  console.log((config.provider === 'discord' ? 'RetroJoe live workspace' : 'Stoner Joe fixture workspace') + ' · ' + address)
+  console.log('Read the local access key from ' + join(config.dataDir, 'local-access.txt'))
   process.once('SIGINT', () => { void app.close() })
   process.once('SIGTERM', () => { void app.close() })
 } catch (error) {

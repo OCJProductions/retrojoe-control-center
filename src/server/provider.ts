@@ -14,7 +14,6 @@ export interface DeleteResult {
   reason?: string
 }
 
-// Live Discord is intentionally absent. Only the fixture adapter implements this port.
 export interface FixtureDeletionPort {
   readonly mode: 'fixture'
   retryDelay(channel: string, ids: string[], attempt: number): number | undefined
