@@ -9,7 +9,7 @@ import type { Session } from './auth.ts'
 import { audit, transact } from './database.ts'
 import type { DiscordProvider, FixtureDeletionPort } from './provider.ts'
 import { RequestError } from './views.ts'
-import { messageAgeTimestamp } from './discord.ts'
+import { DiscordFailure, messageAgeTimestamp } from './discord.ts'
 import type { LiveDiscordProvider } from './discord.ts'
 import { deleteLiveTargets } from './live-deletion.ts'
 import type { TargetOutcome } from './live-deletion.ts'
@@ -25,6 +25,7 @@ export class DeletionJobs {
   private processing: Promise<void> | undefined
   private wait: { id: string; controller: AbortController } | undefined
   private live: { id: string; controller: AbortController } | undefined
+  private check: { id: string; controller: AbortController; done: Promise<void> } | undefined
   private readonly draftFilters = new Map<string, { expires: number; filters: Filters }>()
   private readonly jobFilters = new Map<string, Filters>()
   private closing = false
@@ -37,6 +38,9 @@ export class DeletionJobs {
     for (const row of this.rows()) {
       const job = this.decode(row)
       if (!isTerminal(job.state)) this.finish(job, 'interrupted')
+      if (job.reconciliation?.state === 'checking') {
+        this.finishCheck(job, 'interrupted', 'The app closed before the history check finished.')
+      }
     }
   }
 
@@ -45,7 +49,9 @@ export class DeletionJobs {
     const live = this.provider.mode === 'discord'
     let targets: Message[] = []
     if (this.provider.mode === 'discord') {
-      if (selected.length > 250) throw new RequestError(400, 'A live preview can review up to 250 messages. Narrow the filters or selection.')
+      if (scope !== 'channel' && selected.length > 250) {
+        throw new RequestError(400, 'Filtered and individual live previews can review up to 250 messages. Narrow the selection.')
+      }
       channel = await this.provider.authorize(channel.id, true)
       const pins = await this.provider.pins(channel.id)
       targets = selected.map(message => ({ ...message, pinned: message.pinned || pins.has(message.id) }))
@@ -83,11 +89,13 @@ export class DeletionJobs {
   }
 
   confirm(owner: Session, id: string, challenge: string, limitAccepted: boolean): Job {
+    if (this.closing) throw new RequestError(409, 'RetroJoe is shutting down.')
     let reviewedFilters: Filters | undefined
     const job = transact(this.db, () => {
       const row = this.db.prepare('SELECT * FROM previews WHERE id = ? AND session_id = ?').get(id, owner.id)
       if (!row) throw new RequestError(404, 'This preview does not exist for your session.')
       if (row.job_id) return this.get(String(row.job_id))
+      if (this.check) throw new RequestError(409, 'Wait for the Discord history check to finish before confirming deletion.')
       if (Number(row.expires_at) <= Date.now()) throw new RequestError(409, 'This preview expired. Build a new preview.')
       const preview = JSON.parse(String(row.payload)) as Preview
       if (!preview.eligible) throw new RequestError(409, 'There are no eligible messages in this preview.')
@@ -125,10 +133,99 @@ export class DeletionJobs {
     return this.rows().slice(0, 30).map(row => this.decode(row))
   }
 
+  prepareToStop() {
+    if (this.rows().some(row => !isTerminal(this.decode(row).state))) {
+      throw new RequestError(409, 'A deletion job is active. Cancel it or wait for its result before stopping RetroJoe.')
+    }
+    this.closing = true
+  }
+
   get(id: string) {
     const row = this.db.prepare('SELECT payload FROM jobs WHERE id = ?').get(id)
     if (!row) throw new RequestError(404, 'Job not found.')
     return JSON.parse(String(row.payload)) as Job
+  }
+
+  reconcile(owner: Session, id: string) {
+    const job = this.get(id)
+    if (this.closing || this.provider.mode !== 'discord' || job.mode !== 'discord' || !isTerminal(job.state)) {
+      throw new RequestError(409, 'Discord history checks are available for finished live jobs.')
+    }
+    if (this.check?.id === id) return job
+    if (this.check || this.rows().some(row => !isTerminal(this.decode(row).state))) {
+      throw new RequestError(409, 'Wait for active jobs or history checks to finish.')
+    }
+    const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as StoredJob
+    const provider = this.provider
+    const controller = new AbortController()
+    job.reconciliation = { state: 'checking', checked: 0, present: 0, absent: 0, at: Date.now(), retryAt: null }
+    transact(this.db, () => {
+      this.db.prepare('DELETE FROM job_observations WHERE job_id = ?').run(id)
+      this.save(job)
+      audit(this.db, 'Discord history check started', '#' + job.channelName + ' · ' + job.total + ' fixed targets', id)
+    })
+    const done = Promise.resolve().then(() => this.runCheck(job, row.channel_id, owner.id, provider, controller.signal))
+      .finally(() => { this.check = undefined })
+    this.check = { id, controller, done }
+    this.publish(job)
+    return job
+  }
+
+  private async runCheck(job: Job, channelId: string, session: string, provider: LiveDiscordProvider, signal: AbortSignal) {
+    const result = job.reconciliation!
+    const ids = this.db.prepare('SELECT message_id FROM job_targets WHERE job_id = ? ORDER BY position')
+      .all(job.id).map(row => String(row.message_id))
+    const insert = this.db.prepare('INSERT INTO job_observations VALUES (?, ?, ?, ?)')
+    const active = () => !this.closing && !signal.aborted && this.sessionActive(session)
+
+    try {
+      let verifiedAt = 0
+      for (const id of ids) {
+        while (active()) {
+          try {
+            if (Date.now() - verifiedAt >= 30_000) {
+              await provider.authorize(channelId, false, signal)
+              verifiedAt = Date.now()
+            }
+            if (!active()) break
+            const outcome = await provider.find(channelId, id, signal) ? 'present' : 'absent'
+            transact(this.db, () => {
+              insert.run(job.id, id, outcome, Date.now())
+              result.checked++
+              result[outcome]++
+              this.save(job)
+            })
+            this.publish(job)
+            break
+          } catch (error) {
+            if (!active()) break
+            if (!(error instanceof DiscordFailure) || error.status !== 429) throw error
+            result.retryAt = discordRetryAt(error.wait)
+            this.save(job)
+            this.publish(job)
+            await waitUntil(result.retryAt, signal, active)
+            result.retryAt = null
+          }
+        }
+        if (!active()) break
+      }
+      if (result.checked === ids.length) this.finishCheck(job, 'complete')
+      else this.finishCheck(job, 'interrupted', 'The owner session or application closed before the check finished.')
+    } catch {
+      this.finishCheck(job, 'interrupted', 'Discord access or connectivity could not be verified for the remaining IDs. You can run a new history check.')
+    }
+  }
+
+  private finishCheck(job: Job, state: 'complete' | 'interrupted', note?: string) {
+    const result = job.reconciliation!
+    Object.assign(result, { state, note, retryAt: null, at: Date.now() })
+    transact(this.db, () => {
+      this.save(job)
+      audit(this.db, 'Discord history check ' + state,
+        '#' + job.channelName + ' · ' + result.present + ' present · ' + result.absent + ' absent · '
+        + (job.total - result.checked) + ' unchecked', job.id)
+    })
+    this.publish(job)
   }
 
   cancel(id: string) {
@@ -151,7 +248,8 @@ export class DeletionJobs {
     this.closing = true
     this.wait?.controller.abort()
     this.live?.controller.abort()
-    await this.processing
+    this.check?.controller.abort()
+    await Promise.all([this.processing, this.check?.done])
   }
 
   private rows() {
@@ -284,12 +382,11 @@ export class DeletionJobs {
           if (!canContinue()) return false
           const current = this.get(row.id)
           current.state = 'rate_limited'
-          current.retryAt = Date.now() + milliseconds
+          const retryAt = discordRetryAt(milliseconds)
+          current.retryAt = retryAt
           this.save(current)
           this.publish(current)
-          await delay(milliseconds, undefined, { signal: controller.signal }).catch((error: NodeJS.ErrnoException) => {
-            if (error.name !== 'AbortError') throw error
-          })
+          await waitUntil(retryAt, controller.signal, canContinue)
           if (!canContinue()) return false
           current.state = 'running'
           current.retryAt = null
@@ -356,5 +453,17 @@ export class DeletionJobs {
       this.save(job)
     })
     this.publish(job)
+  }
+}
+
+function discordRetryAt(milliseconds = 1000) {
+  return Date.now() + (Number.isFinite(milliseconds) && milliseconds > 0 ? Math.max(250, milliseconds) : 1000)
+}
+
+async function waitUntil(retryAt: number, signal: AbortSignal, canContinue: () => boolean) {
+  while (canContinue() && retryAt > Date.now()) {
+    await delay(Math.min(30_000, Math.max(1, retryAt - Date.now())), undefined, { signal }).catch((error: NodeJS.ErrnoException) => {
+      if (error.name !== 'AbortError') throw error
+    })
   }
 }

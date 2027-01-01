@@ -55,7 +55,13 @@ export function App() {
 
   useEffect(() => {
     const controller = new AbortController()
-    api<SessionInfo>('/session', { signal: controller.signal }).then(applySession, error => {
+    const launch = /^#open=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1]
+    if (launch) window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    const readSession = () => api<SessionInfo>('/session', { signal: controller.signal })
+    const open = launch
+      ? api<SessionInfo>('/desktop/open', { method: 'POST', body: { ticket: launch }, signal: controller.signal }).catch(readSession)
+      : readSession()
+    open.then(applySession, error => {
       if (!controller.signal.aborted) setSessionError(errorMessage(error))
     })
     const expired = () => { useSessionToken(); setSession(value => ({ authenticated: false, mode: value?.mode })) }
@@ -81,11 +87,13 @@ function Dashboard({ onSignOut, live }: { onSignOut: () => void; live: boolean }
   const [channelId, setChannelId] = useState('')
   const [tab, setTab] = useState<Tab>('messages')
   const [status, setStatus] = useState<Status | null>(null)
+  const [connection, setConnection] = useState<'connecting' | 'online' | 'offline'>('connecting')
   const [job, setJob] = useState<Job | null>(null)
   const [refreshToken, setRefreshToken] = useState(0)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [menu, setMenu] = useState(false)
   const [error, setError] = useState('')
+  const [catalogError, setCatalogError] = useState('')
   const [showMedia, setShowMedia] = useState(() => localStorage.getItem('joe-media') !== 'off')
   const [compact, setCompact] = useState(() => localStorage.getItem('joe-density') === 'compact')
   const [openChannelId, setOpenChannelId] = useState('')
@@ -93,22 +101,42 @@ function Dashboard({ onSignOut, live }: { onSignOut: () => void; live: boolean }
 
   useEffect(() => {
     const controller = new AbortController()
-    api<Guild[]>('/guilds', { signal: controller.signal }).then(result => {
-      setGuilds(result)
-      setGuildId(result[0]?.id ?? '')
-      setChannelId(result[0]?.channels.find(channel => channel.readable)?.id ?? '')
-    }, error => { if (!controller.signal.aborted) setError(errorMessage(error)) })
-    let sequence = 0
-    function checkStatus() {
-      const check = ++sequence
-      api<Status>('/status', { signal: controller.signal }).then(value => {
-        if (check === sequence) setStatus(value)
-      }, () => { if (check === sequence && !controller.signal.aborted) setStatus(null) })
+    let catalogLoaded = false
+    let readingCatalog = false
+    let checkingStatus = false
+    const stored = localStorage.getItem(live ? 'joe-last-discord-job' : 'joe-last-fixture-job')
+    let restore = Boolean(stored)
+    async function checkStatus() {
+      if (checkingStatus) return
+      checkingStatus = true
+      try {
+        setStatus(await api<Status>('/status', { signal: controller.signal }))
+        setConnection('online')
+        if (stored && restore) {
+          void api<Job>('/jobs/' + stored, { signal: controller.signal }).then(value => setJob(current => current ?? value), () => {})
+          restore = false
+        }
+        if (!catalogLoaded && !readingCatalog) {
+          readingCatalog = true
+          void api<Guild[]>('/guilds', { signal: controller.signal }).then(result => {
+            setGuilds(result)
+            setGuildId(result[0]?.id ?? '')
+            setChannelId(result[0]?.channels.find(channel => channel.readable)?.id ?? '')
+            setCatalogError('')
+            catalogLoaded = true
+          }, error => { if (!controller.signal.aborted) setCatalogError(errorMessage(error)) })
+            .finally(() => { readingCatalog = false })
+        }
+      } catch {
+        if (!controller.signal.aborted) setConnection('offline')
+      } finally {
+        checkingStatus = false
+      }
     }
-    checkStatus()
-    const interval = setInterval(checkStatus, 15_000)
+    void checkStatus()
+    const interval = setInterval(() => void checkStatus(), 5_000)
     return () => { controller.abort(); clearInterval(interval) }
-  }, [])
+  }, [live])
 
   const guild = guilds.find(item => item.id === guildId)
   const channel = guild?.channels.find(item => item.id === channelId)
@@ -157,7 +185,14 @@ function Dashboard({ onSignOut, live }: { onSignOut: () => void; live: boolean }
     }
   }
 
-  const jobPanel = job && <JobPanel initial={job} key={job.id} onClose={() => setJob(null)} onFinished={() => setRefreshToken(value => value + 1)} />
+  function showJob(value: Job | null) {
+    const key = live ? 'joe-last-discord-job' : 'joe-last-fixture-job'
+    if (value) localStorage.setItem(key, value.id)
+    else localStorage.removeItem(key)
+    setJob(value)
+  }
+
+  const jobPanel = job && <JobPanel initial={job} key={job.id} onClose={() => showJob(null)} onFinished={() => setRefreshToken(value => value + 1)} />
   return <div className={'app-shell' + (compact ? ' compact' : '')}>
     {menu && <button className="nav-overlay" aria-label="Close navigation" onClick={() => setMenu(false)} />}
     <aside className={'sidebar' + (menu ? ' mobile-open' : '')}>
@@ -214,16 +249,17 @@ function Dashboard({ onSignOut, live }: { onSignOut: () => void; live: boolean }
         </div>
         <div className="topbar-status">
           <span className="environment">{live ? <Radio size={14} /> : <FlaskConical size={14} />} {live ? 'Live Discord' : 'Fixture mode'}</span>
-          <span className={'connection' + (status ? '' : ' offline')}><span className="dot" />{status ? (live ? 'Bot verified at startup' : 'Local online') : 'Connecting'}</span>
+          <span className={'connection' + (connection === 'online' ? '' : ' offline')}><span className="dot" />
+            {connection === 'online' ? 'Dashboard online' : connection === 'offline' ? 'Disconnected · retrying' : 'Connecting'}</span>
         </div>
       </header>
       <main className="main">
-        {error && <p role="alert" className="error banner">{error}</p>}
+        {(error || catalogError) && <p role="alert" className="error banner">{error || catalogError}</p>}
         {tab === 'messages' && channel && guild && <MessageManager key={channel.id} channel={channel} guildName={guild.name}
-          refreshToken={refreshToken} showMedia={showMedia} onJob={setJob} jobPanel={jobPanel}
+          refreshToken={refreshToken} showMedia={showMedia} onJob={showJob} jobPanel={jobPanel}
           live={live} messageContent={!live || Boolean(status?.bot?.messageContent)} />}
         {tab === 'messages' && !channel && <div className="empty"><Server size={24} /><strong>Loading the local server catalog</strong></div>}
-        {tab === 'activity' && <ActivityPage live={live} jobPanel={jobPanel} showJob={setJob} />}
+        {tab === 'activity' && <ActivityPage live={live} jobPanel={jobPanel} showJob={showJob} />}
         {tab === 'settings' && <SettingsPage status={status} compact={compact} showMedia={showMedia}
           changeCompact={value => { setCompact(value); localStorage.setItem('joe-density', value ? 'compact' : 'comfortable') }}
           changeMedia={value => { setShowMedia(value); localStorage.setItem('joe-media', value ? 'on' : 'off') }} />}
@@ -292,7 +328,7 @@ function SettingsPage({ status, compact, showMedia, changeCompact, changeMedia }
             <div><dt>Bot identity</dt><dd>{status.bot.name} · {status.bot.id}</dd></div>
             <div><dt>Approved server</dt><dd>{status.bot.guildId}</dd></div>
             <div><dt>Message Content</dt><dd>{status.bot.messageContent ? 'Flag reported' : 'Flag unavailable'}</dd></div>
-            <div><dt>Live deletion</dt><dd>{status.deleteEnabled ? 'Allowlisted channels' : 'Disabled'}</dd></div>
+          <div><dt>Live deletion</dt><dd>{status.deleteEnabled ? 'Available in approved channels' : 'Disabled'}</dd></div>
           </>}
           <div><dt>Database</dt><dd>{status ? 'SQLite ready' : 'Unavailable'}</dd></div>
           <div><dt>Job worker</dt><dd>{status ? 'Ready' : 'Unavailable'}</dd></div>

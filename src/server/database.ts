@@ -30,6 +30,12 @@ const migrations = [
   `,
   'CREATE TABLE runtime_owner (id INTEGER PRIMARY KEY CHECK(id = 1), pid INTEGER NOT NULL, token TEXT NOT NULL);',
   'CREATE TABLE workspace_identity (id INTEGER PRIMARY KEY CHECK(id = 1), identity TEXT NOT NULL);',
+  `CREATE TABLE job_observations (
+    job_id TEXT NOT NULL, message_id TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('present','absent')), observed_at INTEGER NOT NULL,
+    PRIMARY KEY(job_id, message_id),
+    FOREIGN KEY(job_id, message_id) REFERENCES job_targets(job_id, message_id)
+  );`,
 ]
 
 export function transact<T>(db: DatabaseSync, operation: () => T): T {

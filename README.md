@@ -1,36 +1,48 @@
 # Discord Control Center
 
-An independent Discord administration dashboard for OCJ Productions. Version 0.2.0 supports local live message management through **RetroJoe** and keeps a separate fixture workspace.
+An independent Discord administration dashboard for OCJ Productions. Version 0.2.1 adds a Windows desktop launcher for the live **RetroJoe** workspace and keeps the fixture workspace separate.
 
 | Project | Local evaluation |
 | --- | --- |
 | Owner | David / OLDCOOT / OCJ Productions |
 | Project architect | Joe (ChatGPT) |
 | Development agent | Silas (Codex) |
-| Version | `0.2.0` |
+| Version | `0.2.1` |
 | Intended production host | JoeBot2 |
-| Status | Assignment 003 ready for owner verification against Discord |
+| Status | Local Windows dashboard |
 
-## Start RetroJoe on Windows
+## Double-click RetroJoe
 
-Use PowerShell from this directory with an actively supported Node.js release at or above 22.17. Enable Discord Developer Mode to copy the **server ID** and, later, the **Palworld relay channel ID**. Copy the RetroJoe **Application ID** from the Developer Portal. These IDs are distinct from the token.
+1. Double-click [Open RetroJoe.cmd](<Open RetroJoe.cmd>). If you have a **RetroJoe** desktop shortcut, it does the same thing.
+2. At first setup, enter the RetroJoe Application ID and Discord Server ID if they are blank, and enter the **current bot token** in the masked Windows setup window. The launcher saves the token encrypted for this Windows account on this computer.
+3. The launcher starts the local service and opens [the live dashboard](http://127.0.0.1:4321/) in your browser. The desktop-launched instance signs you in with a short-lived one-use link. You can close the launcher window and use RetroJoe without Codex.
+
+Double-click [Stop RetroJoe.cmd](<Stop RetroJoe.cmd>) to stop it. If a deletion job is active, cancel it in the dashboard or wait for its result first. Stop the app before using [Set up RetroJoe.cmd](<Set up RetroJoe.cmd>) to replace the saved token. The Windows x64 release ZIP includes Node.js and the locked runtime packages. Extract the entire ZIP before opening it. A source checkout uses installed Node.js 22.17 or newer and builds the dashboard as needed.
+
+To move an existing workspace to an extracted release on this Windows account and PC, stop RetroJoe, then copy its private `.data\retrojoe` directory into the extracted release's `.data` directory. This keeps its job history and encrypted credential. On another PC, enter the current token in local setup.
+
+## Sort and clean up messages
+
+Choose a channel, then search or filter by source, author, date, or attachment type. In `#notification-relay`, select **Webhook** and then **Palworld** under Author to isolate Palworld notifications. Review individual messages or a filtered selection before confirming.
+
+To clear a channel's message history, choose **Prepare entire channel** or **Select entire channel**. RetroJoe scans the channel, selects the fixed message IDs and excludes pinned messages. Choose **Preview deletion**, check the channel and count, and type the channel name to authorize the job. The Discord channel itself stays in place. The desktop launcher scans up to 20,000 messages per view. If a channel exceeds that limit, clean it in smaller date ranges. Filtered and individual live previews remain capped at 250 messages each.
+
+RetroJoe shows channels its bot can read in the approved server. Discord requires effective **Manage Messages** for deletions. The desktop launcher enables owner-confirmed deletion wherever the bot has that permission in this server, and rechecks it during the job. Other Discord servers require separate setup.
+
+## Start a read-only test from PowerShell
 
 ```powershell
 npm.cmd ci
 .\Start-RetroJoe.ps1 -ApplicationId 'YOUR_RETROJOE_APPLICATION_ID' -GuildId 'YOUR_DISCORD_SERVER_ID'
 ```
 
-Enter the existing RetroJoe token at the script's **masked local prompt**. Leave it out of chat, screenshots, command arguments, `.env`, and Git. If it is on the other computer, use your approved password manager or secure local transfer. A rejected token is a stop condition for owner review.
-
-Open [http://127.0.0.1:4321](http://127.0.0.1:4321), then sign in with the **dashboard key** in `.data\retrojoe\local-access.txt`. This first run is read-only. Check **Settings** for the verified bot, approved server and Message Content flag. The server binds only to loopback. Stop it with Ctrl+C in the startup terminal.
-
-After the read-only checks in the [live acceptance checklist](docs/HANDOFF.md#live-owner-acceptance-checklist), restart with the one channel approved for deletion.
+Enter the token at that script's masked local prompt. Open [http://127.0.0.1:4321](http://127.0.0.1:4321) and enter the separate dashboard key in `.data\retrojoe\local-access.txt`. After the [read-only checks](docs/HANDOFF.md#live-owner-acceptance-checklist), use the following to test one approved channel.
 
 ```powershell
 .\Start-RetroJoe.ps1 -ApplicationId 'YOUR_RETROJOE_APPLICATION_ID' -GuildId 'YOUR_DISCORD_SERVER_ID' -DeleteChannelId 'YOUR_PALWORLD_RELAY_CHANNEL_ID'
 ```
 
-The write option enables previews and owner-confirmed operations for the specified channel IDs. Each live confirmation requires a fresh owner session, the exact channel name and acknowledgement of the fixed selection. Discord deletions are permanent.
+The single-channel launcher enables owner-confirmed operations only for the specified IDs. Discord deletions are permanent.
 
 ## Start fixture mode on Windows
 
@@ -51,7 +63,11 @@ Try `#general` in **OCJ Productions**. Load multiple pages and Shift-click a ran
 
 Search scans official channel history and matches message and embed text. In a large or sparse channel, use **Scan older** or enter a date range. **Select all matching** requires a complete scan for that search. **Select entire channel** requires a complete channel scan without date bounds. **Select loaded messages** covers the pages already opened in this view. Select **12, 25, 50 or 100** rows per page. Choose Bot, Webhook or Human before choosing an author to narrow the author list.
 
-The catalog includes accessible message channels and active threads. An accessible archived thread can be opened by ID. Archived or locked threads remain read-only. Live previews support up to 250 targets. Discord bulk acknowledgements are reported separately from individual deletes. Uncertain requests stop the job for review.
+The catalog includes accessible message channels and active threads. An accessible archived thread can be opened by ID. Archived or locked threads remain read-only. Discord bulk acknowledgements are reported separately from individual deletes. Uncertain requests stop the job for review.
+
+If Discord rate limits a confirmed job, the app displays the cooldown and continues with verified targets after the wait. You can cancel during the pause. An expired or signed-out owner session and a stopped service end the job. Reopening the dashboard can restore its progress panel from SQLite.
+
+In **Activity Log → Recent operations → View**, select **Check Discord history** to look up the job's fixed IDs. It reports present, absent and unchecked messages separately from the original request receipts. A message's absence cannot establish who removed it.
 
 <details>
 <summary>Fixture artwork provenance</summary>

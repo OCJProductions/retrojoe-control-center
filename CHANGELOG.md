@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+
+- Added Windows launch, stop and token setup tools. The desktop launcher saves the token encrypted for the local Windows account and uses a one-use dashboard sign-in link.
+- Added a whole-channel scan and selection action. Verified channel-wide previews can cover the configured history limit while retaining pin protection, permanent-deletion review and cancellation.
+- Added desktop deletion eligibility across the configured server, using Discord's effective permissions for each channel.
+- Added a portable Windows x64 package with its verified Node.js runtime. The source and portable launchers both open RetroJoe independently of Codex.
+- Honor Discord cooldowns beyond the former retry window, with cancellation and refreshed authorization, pins and target checks. Response uncertainty stops dispatch for review.
+- Added read-only history checks for finished live jobs, plus polling recovery and job panel restoration after browser refresh.
+
 ## 0.2.0 · 2027-01-01
 
 - Added the loopback RetroJoe Bot REST workspace with local masked token setup, approved server identity, effective channel permission checks and a separate write allowlist.

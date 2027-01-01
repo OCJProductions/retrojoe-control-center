@@ -1,4 +1,4 @@
-export const version = '0.2.0'
+export const version = '0.2.1'
 export const pageSizes = [12, 25, 50, 100] as const
 export type PageSize = typeof pageSizes[number]
 export type WorkspaceMode = 'fixture' | 'discord'
@@ -81,6 +81,8 @@ export interface MessagePage {
   coverage: 'complete_fixture' | 'complete' | 'partial' | 'scan_limit'
 }
 
+export type HistoryProgress = Pick<MessagePage, 'scanned' | 'total' | 'channelTotal' | 'channelComplete' | 'coverage'>
+
 export interface Selection {
   scope: ViewScope
   ids: string[]
@@ -122,6 +124,15 @@ export interface Job {
   createdAt: number
   mode?: WorkspaceMode
   note?: string
+  reconciliation?: {
+    state: 'checking' | 'complete' | 'interrupted'
+    checked: number
+    present: number
+    absent: number
+    at: number
+    retryAt: number | null
+    note?: string
+  }
 }
 
 export interface Activity {
@@ -140,6 +151,7 @@ export interface Status {
   worker: 'ready'
   bot?: { id: string; name: string; guildId: string; messageContent: boolean }
   deleteEnabled?: boolean
+  desktop?: boolean
 }
 
 export const terminalStates: readonly JobState[] = ['cancelled', 'completed', 'completed_with_issues', 'interrupted']

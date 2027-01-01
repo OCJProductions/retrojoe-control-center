@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createApp } from '../src/server/app.ts'
 import { readConfig } from '../src/server/config.ts'
 import type { LiveConfig } from '../src/server/config.ts'
-import { DiscordFailure, connectRetroJoe, effectivePermissions } from '../src/server/discord.ts'
+import { DiscordFailure, botTransport, connectRetroJoe, effectivePermissions } from '../src/server/discord.ts'
 import type { DiscordTransport } from '../src/server/discord.ts'
 import { safeDiscordMedia } from '../src/shared/messages.ts'
 import { isTerminal } from '../src/shared/model.ts'
@@ -45,6 +45,7 @@ class FakeDiscord implements DiscordTransport {
   canManage = true
   canRead = true
   onHistory: (() => void) | undefined
+  beforeRead: ((id: string) => void) | undefined
   beforeWrite: ((ids: string[]) => void) | undefined
   substitutedRead: ReturnType<typeof notification> | undefined
 
@@ -95,6 +96,7 @@ class FakeDiscord implements DiscordTransport {
     if (route.startsWith(description + '/messages/')) {
       const last = route.split('/').at(-1)!
       if (method === 'GET') {
+        this.beforeRead?.(last)
         const message = this.substitutedRead ?? this.messages.get(last)
         if (!message) throw new DiscordFailure(404, 10008)
         return message as T
@@ -120,8 +122,8 @@ function config(writable = true): LiveConfig {
   return values
 }
 
-async function harness(discord: FakeDiscord, writable = true) {
-  const settings = config(writable)
+async function harness(discord: FakeDiscord, writable = true, overrides: Partial<LiveConfig> = {}) {
+  const settings = { ...config(writable), ...overrides }
   const host = '127.0.0.1:' + settings.port
   const origin = 'http://' + host
   const app = await createApp(settings, { databasePath: ':memory:', accessKey: key, staticRoot: 'no-test-assets', discordTransport: discord })
@@ -277,16 +279,102 @@ test('live confirmation fixes targets, protects current pins, and separates bulk
 
 test('live rate-limit cancellation stops further dispatch', async t => {
   const discord = new FakeDiscord([notification(1, 40), notification(2, 40)])
-  discord.beforeWrite = () => { throw new DiscordFailure(429, undefined, 1000) }
-  const h = await harness(discord)
+  discord.beforeWrite = () => { throw new DiscordFailure(429, undefined, 64_570) }
+  const h = await harness(discord, true, { desktop: true })
   t.after(() => h.app.close())
   const draft = await h.preview(await h.view(), { scope: 'matching', ids: [] })
   const job = await h.confirm(draft)
-  await h.until(job.id, item => item.state === 'rate_limited')
+  const waiting = await h.until(job.id, item => item.state === 'rate_limited')
+  assert.ok(waiting.retryAt && waiting.retryAt - Date.now() > 60_000)
+  assert.equal((await h.request('/desktop/stop', {})).statusCode, 409)
   assert.equal((await h.request('/jobs/' + job.id + '/cancel', {})).statusCode, 200)
   const done = await h.until(job.id, item => isTerminal(item.state))
   assert.equal(done.state, 'cancelled')
   assert.equal(done.cancelled, 2)
+  assert.equal(discord.writes().length, 1)
+})
+
+test('live jobs resume after more than four 429 responses and retain the exact reviewed target', async t => {
+  const target = notification(1, 30)
+  const unrelated = notification(2, 30)
+  const discord = new FakeDiscord([target, unrelated])
+  let attempts = 0
+  discord.beforeWrite = () => {
+    if (++attempts <= 5) throw new DiscordFailure(429, undefined, 20)
+  }
+  const h = await harness(discord)
+  t.after(() => h.app.close())
+  const job = await h.confirm(await h.preview(await h.view(), { scope: 'explicit', ids: [target.id] }))
+  const done = await h.until(job.id, item => isTerminal(item.state))
+  assert.equal(done.deleted, 1)
+  assert.equal(done.cancelled, 0)
+  assert.equal(attempts, 6)
+  assert.ok(discord.writes().every(call => call.ids?.length === 1 && call.ids[0] === target.id))
+  assert.equal(discord.calls.filter(call => call.method === 'GET' && call.route.endsWith('/' + target.id)).length, 6)
+  assert.ok(discord.messages.has(unrelated.id))
+})
+
+test('REST transport paces known short limits and forwards fractional global 429 cooldowns without replaying writes', async () => {
+  const calls: string[] = []
+  const transport = botTransport('fixture-token-'.padEnd(60, 'x'), async (_url, init) => {
+    calls.push(init.method ?? 'GET')
+    const response = init.method === 'DELETE' ? Response.json({ retry_after: 64.57, global: true }, { status: 429 }) : Response.json({ ok: true })
+    return {
+      body: null, get bodyUsed() { return response.bodyUsed }, headers: response.headers,
+      ok: response.ok, status: response.status, statusText: response.statusText,
+      json: () => response.json(), text: () => response.text(), arrayBuffer: () => response.arrayBuffer(),
+    }
+  })
+  for (let index = 0; index < 5; index++) await transport.request('GET', '/users/@me')
+  await assert.rejects(
+    transport.request('DELETE', '/channels/333333333333333333/messages/666666666666666666', { sendBefore: Date.now() + 5000 }),
+    (error: DiscordFailure) => error.status === 429 && (error.wait ?? 0) >= 64_570,
+  )
+  assert.deepEqual(calls, ['GET', 'GET', 'GET', 'GET', 'GET', 'DELETE'])
+  await assert.rejects(transport.request('GET', '/users/@me'),
+    (error: DiscordFailure) => error.status === 429 && (error.wait ?? 0) > 60_000)
+  assert.equal(calls.length, 6)
+})
+
+test('history reconciliation reads exact IDs and keeps missing observations separate from ambiguous job receipts', async t => {
+  const first = notification(1)
+  const second = notification(2)
+  const unrelated = notification(3)
+  const discord = new FakeDiscord([first, second, unrelated])
+  discord.beforeWrite = () => {
+    discord.messages.delete(first.id)
+    throw new DiscordFailure(502)
+  }
+  const h = await harness(discord)
+  t.after(() => h.app.close())
+  const job = await h.confirm(await h.preview(await h.view(), { scope: 'explicit', ids: [first.id, second.id] }))
+  const done = await h.until(job.id, item => isTerminal(item.state))
+  assert.equal(done.uncertain, 2)
+  const path = '/jobs/' + job.id + '/reconcile'
+  const anonymous = await h.app.inject({ method: 'POST', url: base + path, headers: { host: '127.0.0.1:4321', origin: 'http://127.0.0.1:4321' } })
+  assert.equal(anonymous.statusCode, 401)
+  let delayed = false
+  discord.beforeRead = () => {
+    if (!delayed) {
+      delayed = true
+      throw new DiscordFailure(429, undefined, 10)
+    }
+  }
+  const before = discord.calls.length
+  assert.equal((await h.request(path, {})).statusCode, 202)
+  const checked = await h.until(job.id, item => item.reconciliation?.state === 'complete')
+  assert.equal(checked.reconciliation?.absent, 1)
+  assert.equal(checked.reconciliation?.present, 1)
+  assert.equal(checked.deleted, 0)
+  assert.equal(checked.uncertain, 2)
+  assert.equal(discord.writes().length, 1)
+  assert.ok(!discord.calls.slice(before).some(call => call.route.endsWith('/' + unrelated.id)))
+
+  discord.beforeRead = () => { throw new DiscordFailure(404, 10003) }
+  assert.equal((await h.request(path, {})).statusCode, 202)
+  const interrupted = await h.until(job.id, item => item.reconciliation?.state === 'interrupted')
+  assert.equal(interrupted.reconciliation?.checked, 0)
+  assert.equal(interrupted.reconciliation?.absent, 0)
   assert.equal(discord.writes().length, 1)
 })
 
@@ -340,5 +428,65 @@ test('a mismatched Discord message lookup never expands a fixed deletion preview
   const done = await h.until(job.id, item => isTerminal(item.state))
   assert.equal(done.state, 'interrupted')
   assert.equal(done.cancelled, 1)
+  assert.equal(discord.writes().length, 0)
+})
+
+test('desktop guild scope follows Discord permissions and never authorizes a channel in a different server', async t => {
+  const discord = new FakeDiscord([notification(1)])
+  const h = await harness(discord, false, { guildDeletion: true })
+  t.after(() => h.app.close())
+  let guilds = (await h.request('/guilds')).json<Guild[]>()
+  assert.equal(guilds[0].channels.filter(channel => channel.deletable).length, 2)
+  assert.equal((await h.request('/channels/' + foreign)).statusCode, 404)
+  discord.canManage = false
+  guilds = (await h.request('/guilds')).json<Guild[]>()
+  assert.equal(guilds[0].channels.filter(channel => channel.deletable).length, 0)
+  assert.equal(discord.writes().length, 0)
+})
+
+test('desktop launch tickets require the local key, enforce same origin and cannot be used twice', async t => {
+  const h = await harness(new FakeDiscord(), false, { desktop: true })
+  t.after(() => h.app.close())
+  const host = '127.0.0.1:4321'
+  const origin = 'http://' + host
+  const request = (path: string, body: object, from = origin) => h.app.inject({
+    url: '/api/v1/desktop/' + path, method: 'POST', payload: body, headers: { host, origin: from },
+  })
+  assert.equal((await request('ticket', { key: 'wrong key' })).statusCode, 401)
+  assert.equal((await request('ticket', { key }, 'http://different.local')).statusCode, 403)
+  const issued = await request('ticket', { key })
+  assert.equal(issued.statusCode, 200, issued.body)
+  const { ticket } = issued.json<{ ticket: string }>()
+  const opened = await request('open', { ticket })
+  assert.equal(opened.statusCode, 200, opened.body)
+  assert.equal(opened.json().authenticated, true)
+  assert.match(String(opened.headers['set-cookie']), /HttpOnly; SameSite=Strict/)
+  assert.equal((await request('open', { ticket })).statusCode, 410)
+})
+
+test('preparing whole-channel history scans the remaining pages and previews more than 250 fixed targets without writing', async t => {
+  const messages = Array.from({ length: 365 }, (_, index) => notification(index))
+  messages[260].pinned = true
+  const discord = new FakeDiscord(messages)
+  const h = await harness(discord)
+  t.after(() => h.app.close())
+  const page = await h.view({ pageSize: 12 })
+  assert.equal(page.channelComplete, false)
+  assert.equal(page.scanned, 100)
+  const premature = await h.request('/deletion-previews', { channelId, viewId: page.viewId, selection: { scope: 'channel', ids: [] } })
+  assert.equal(premature.statusCode, 409)
+  let progress = { channelComplete: false, scanned: page.scanned }
+  for (let step = 0; step < 5 && !progress.channelComplete; step++) {
+    const scan = await h.request(description + '/views/' + page.viewId + '/scan', {})
+    assert.equal(scan.statusCode, 200, scan.body)
+    progress = scan.json()
+  }
+  assert.equal(progress.channelComplete, true)
+  assert.equal(progress.scanned, 365)
+  const preview = await h.preview(page, { scope: 'channel', ids: [] })
+  assert.equal(preview.pinned, 1)
+  assert.equal(preview.eligible, 364)
+  assert.equal(preview.targetIds?.length, 364)
+  assert.ok(!preview.targetIds?.includes(messages[260].id))
   assert.equal(discord.writes().length, 0)
 })

@@ -109,3 +109,56 @@ test('navigates on mobile and changes display preferences', async ({ page }) => 
   await expect(page.locator('.app-shell')).toHaveClass(/compact/)
   await page.screenshot({ path: 'test-results/dashboard-mobile.png', fullPage: true })
 })
+
+test('recovers the local connection and restores the last job when the tab reloads', async ({ page }) => {
+  await openDashboard(page)
+  await page.route('**/api/v1/jobs/*/events', route => route.abort())
+  await page.locator('.message-row').nth(2).getByRole('checkbox').check()
+  await page.getByRole('button', { name: 'Preview deletion' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('checkbox').check()
+  await dialog.getByRole('button', { name: 'Delete fixture messages' }).click()
+  const panel = page.getByRole('region', { name: 'Fixture job progress' })
+  await expect(panel.getByRole('status')).toHaveText('Completed')
+  await page.route('**/api/v1/status', route => route.abort())
+  await expect(page.getByText('Disconnected · retrying', { exact: true })).toBeVisible({ timeout: 7000 })
+  await page.unroute('**/api/v1/status')
+  await expect(page.getByText('Dashboard online', { exact: true })).toBeVisible({ timeout: 7000 })
+  await page.reload()
+  await expect(panel.getByRole('status')).toHaveText('Completed')
+})
+
+test('opens the dashboard from a one-use desktop link and removes the launch code from the address', async ({ page }) => {
+  const ticket = 'a'.repeat(43)
+  await page.route('**/api/v1/desktop/open', async route => {
+    expect(route.request().postDataJSON()).toEqual({ ticket })
+    const response = await route.fetch({
+      url: new URL('/api/v1/session', route.request().url()).toString(),
+      postData: { key: readFileSync(join(process.env.JOE_E2E_DATA!, 'local-access.txt'), 'utf8').trim() },
+    })
+    await route.fulfill({ response })
+  })
+  await page.goto('/#open=' + ticket)
+  await expect(page.getByRole('heading', { name: 'Message Manager', exact: true })).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('')
+})
+
+test('whole-channel preparation scans to completion and opens only a non-destructive preview', async ({ page }) => {
+  await page.route('**/api/v1/channels/*/views', async route => {
+    const response = await route.fetch()
+    const view = await response.json()
+    await route.fulfill({ response, json: { ...view, coverage: 'partial', channelComplete: false } })
+  })
+  const writes: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/v1/deletion-jobs')) writes.push(request.url())
+  })
+  await page.goto('/')
+  await page.getByLabel('Local access key').fill(readFileSync(join(process.env.JOE_E2E_DATA!, 'local-access.txt'), 'utf8').trim())
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('button', { name: /^Prepare entire channel/ }).click()
+  await expect(page.locator('.selection-current strong')).not.toHaveText('0')
+  await page.getByRole('button', { name: 'Preview deletion' }).click()
+  await expect(page.getByRole('dialog').getByText('Entire-channel selection', { exact: false })).toBeVisible()
+  expect(writes).toHaveLength(0)
+})

@@ -218,7 +218,8 @@ select option { color: var(--text); background: var(--raised); }
 .coverage.partial .dot { background: var(--amber); }
 .write-note { margin: 0 0 8px; }
 .manifest { font-size: 11px; color: var(--muted-light); }
-.manifest ul { max-height: 105px; overflow: auto; margin: 6px 0; }
+.manifest-ids { width: 100%; margin-top: 6px; font: 12px ui-monospace, monospace; background: var(--bg); color: var(--text); }
+.selection-actions .notice { margin-bottom: 8px; }
 
 .selection-current { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 6px; padding: 12px 15px 10px; }
 .selection-current > div > strong { font-size: 29px; line-height: 1; font-weight: 750; letter-spacing: -.8px; }
@@ -280,6 +281,8 @@ kbd { border: 1px solid #40384e; background: #242031; border-radius: 4px; color:
 .job-counts dd { margin: 0; font-weight: 700; }
 .job-contents details, .job-contents code { font-size: 10px; overflow-wrap: anywhere; color: var(--muted-light); }
 .job-contents ul { padding-left: 14px; margin: 6px 0; }
+.history-check { border-top: 1px solid var(--line); padding-top: 10px; }
+.history-check p { margin: 7px 0 0; }
 
 .activity-row { display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
 .activity-row:last-child { border-bottom: 0; }

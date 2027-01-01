@@ -38,6 +38,7 @@ export function ownerAuth(db: DatabaseSync, key: string, live = false) {
   const salt = randomBytes(16)
   const expected = derive(key, salt, 32) as Promise<Buffer>
   const sessionQuery = db.prepare('SELECT * FROM sessions WHERE id = ? AND expires_at > ?')
+  const desktopTickets = new Map<string, number>()
   let failures = 0
   let blockedUntil = 0
   let pending = 0
@@ -46,6 +47,38 @@ export function ownerAuth(db: DatabaseSync, key: string, live = false) {
       .find(part => part.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
     if (!credential || !/^[A-Za-z0-9_-]{43}$/.test(credential)) return undefined
     return sessionQuery.get(digest(credential), Date.now()) as Session | undefined
+  }
+
+  function createSession(reply: FastifyReply) {
+    const credential = token()
+    const csrf = token()
+    const now = Date.now()
+    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now)
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(digest(credential), csrf, now, now + sessionDuration)
+    reply.header('set-cookie', cookieName + '=' + credential + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800')
+    audit(db, 'Signed in', 'Local owner session started')
+    return { authenticated: true, csrf }
+  }
+
+  async function verifyKey(submitted: string) {
+    if (Date.now() < blockedUntil || pending >= 2) throw new RequestError(429, 'Too many attempts. Try again shortly.')
+    pending++
+    let valid: boolean
+    try {
+      const actual = await derive(submitted, salt, 32) as Buffer
+      valid = timingSafeEqual(await expected, actual)
+    } finally {
+      pending--
+    }
+    if (!valid) {
+      if (++failures >= 5) {
+        failures = 0
+        blockedUntil = Date.now() + 30_000
+      }
+      audit(db, 'Sign-in declined', 'Invalid local access key')
+      throw new RequestError(401, 'That access key could not be verified.')
+    }
+    failures = 0
   }
 
   return {
@@ -57,34 +90,32 @@ export function ownerAuth(db: DatabaseSync, key: string, live = false) {
       return owner
     },
     async login(request: FastifyRequest, reply: FastifyReply, submitted: string) {
-      if (Date.now() < blockedUntil || pending >= 2) throw new RequestError(429, 'Too many attempts. Try again shortly.')
-      pending++
-      let valid: boolean
-      try {
-        const actual = await derive(submitted, salt, 32) as Buffer
-        valid = timingSafeEqual(await expected, actual)
-      } finally {
-        pending--
-      }
-      if (!valid) {
-        if (++failures >= 5) {
-          failures = 0
-          blockedUntil = Date.now() + 30_000
-        }
-        audit(db, 'Sign-in declined', 'Invalid local access key')
-        throw new RequestError(401, 'That access key could not be verified.')
-      }
-      failures = 0
+      await verifyKey(submitted)
       const old = session(request)
       if (old) db.prepare('DELETE FROM sessions WHERE id = ?').run(old.id)
-      const credential = token()
-      const csrf = token()
+      return createSession(reply)
+    },
+    async desktopTicket(keyProof: string) {
+      await verifyKey(keyProof)
       const now = Date.now()
-      db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now)
-      db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(digest(credential), csrf, now, now + sessionDuration)
-      reply.header('set-cookie', cookieName + '=' + credential + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800')
-      audit(db, 'Signed in', 'Local owner session started')
-      return { authenticated: true, csrf }
+      for (const [id, expires] of desktopTickets) if (expires <= now) desktopTickets.delete(id)
+      if (desktopTickets.size >= 8) throw new RequestError(429, 'Wait a moment before opening another dashboard window.')
+      const ticket = token()
+      desktopTickets.set(digest(ticket), now + 90_000)
+      return ticket
+    },
+    openFromDesktop(request: FastifyRequest, reply: FastifyReply, ticket: string) {
+      const now = Date.now()
+      const id = digest(ticket)
+      const expires = desktopTickets.get(id)
+      desktopTickets.delete(id)
+      if (expires === undefined || expires <= now) {
+        throw new RequestError(410, 'This launch link expired. Double-click Open RetroJoe again.')
+      }
+      const existing = session(request)
+      if (!existing) return createSession(reply)
+      db.prepare('UPDATE sessions SET issued_at = ? WHERE id = ?').run(now, existing.id)
+      return { authenticated: true, csrf: existing.csrf }
     },
     logout(reply: FastifyReply, owner: Session) {
       db.prepare('DELETE FROM sessions WHERE id = ?').run(owner.id)

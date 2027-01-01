@@ -1,6 +1,6 @@
 import { matchesMessage, planDeletion } from '../shared/messages.ts'
 import type { Filters, Message } from '../shared/model.ts'
-import { DiscordFailure, messageAgeTimestamp } from './discord.ts'
+import { DiscordFailure, DiscordNotSent, messageAgeTimestamp } from './discord.ts'
 import type { LiveDiscordProvider } from './discord.ts'
 import { RequestError } from './views.ts'
 
@@ -31,21 +31,29 @@ export async function deleteLiveTargets(provider: LiveDiscordProvider, work: Liv
 
   async function dispatch(targets: string[], forceSingle = false): Promise<string | undefined> {
     let pending = targets
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (!pending.length || !work.canContinue()) return undefined
+    while (pending.length && work.canContinue()) {
       const checked: Message[] = []
-      await provider.authorize(work.channel, true, work.signal)
-      for (const id of pending) {
+      const skipped = new Map<string, string>()
+      let pins: Set<string>
+      try {
+        await provider.authorize(work.channel, true, work.signal)
+        for (const id of pending) {
+          if (!work.canContinue()) return undefined
+          const current = await provider.find(work.channel, id, work.signal)
+          if (!current) skipped.set(id, 'Already absent')
+          else if (current.id !== id || current.channelId !== work.channel) throw new RequestError(502, 'Discord returned a different target.')
+          else if (current.pinned) skipped.set(id, 'Pinned message protected')
+          else if (work.filters && !matchesMessage(current, work.filters)) skipped.set(id, 'Message no longer matches the reviewed filters')
+          else checked.push(current)
+        }
         if (!work.canContinue()) return undefined
-        const current = await provider.find(work.channel, id)
-        if (!current) work.record([id], 'skipped', 'Already absent')
-        else if (current.id !== id || current.channelId !== work.channel) throw new RequestError(502, 'Discord returned a different target.')
-        else if (current.pinned) work.record([id], 'skipped', 'Pinned message protected')
-        else if (work.filters && !matchesMessage(current, work.filters)) work.record([id], 'skipped', 'Message no longer matches the reviewed filters')
-        else checked.push(current)
+        pins = checked.length ? await provider.pins(work.channel, work.signal) : new Set()
+      } catch (error) {
+        if (!(error instanceof DiscordFailure) || error.status !== 429) throw error
+        if (!await work.wait(error.wait ?? 1000)) return undefined
+        continue
       }
-      if (!checked.length || !work.canContinue()) return undefined
-      const pins = await provider.pins(work.channel)
+      for (const [id, reason] of skipped) work.record([id], 'skipped', reason)
       const ready = checked.filter(message => {
         if (!pins.has(message.id)) return true
         work.record([message.id], 'skipped', 'Pinned message protected')
@@ -66,12 +74,14 @@ export async function deleteLiveTargets(provider: LiveDiscordProvider, work: Liv
       try {
         await provider.dispatch(work.channel, ids, work.jobId, work.signal)
       } catch (error) {
+        if (error instanceof DiscordNotSent && !work.canContinue()) {
+          work.markPending(ids)
+          return undefined
+        }
         if (error instanceof DiscordFailure) {
           if (error.status === 429) {
             work.markPending(ids)
-            const wait = Math.max(250, error.wait || 1000)
-            if (attempt === 3 || wait > 60_000) return 'Discord rate limit exceeded the job’s retry window. Review the remaining messages.'
-            if (!await work.wait(wait)) return undefined
+            if (!await work.wait(error.wait ?? 1000)) return undefined
             pending = ids
             continue
           }

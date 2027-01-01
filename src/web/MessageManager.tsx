@@ -4,7 +4,7 @@ import {
   ArrowLeft, ArrowRight, ChevronDown, FlaskConical, Hash, Layers3, ListFilter, LoaderCircle,
   LockKeyhole, RefreshCw, Search, ShieldCheck, SquareCheck, Trash2,
 } from 'lucide-react'
-import type { Channel, Filters, Job, MessagePage, Preview, Selection, ViewScope } from '../shared/model.ts'
+import type { Channel, Filters, HistoryProgress, Job, MessagePage, Preview, Selection, ViewScope } from '../shared/model.ts'
 import { pageSizes } from '../shared/model.ts'
 import type { PageSize } from '../shared/model.ts'
 import { selectRange, toggleMessage } from '../shared/messages.ts'
@@ -67,6 +67,10 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
+  const [scanning, setScanning] = useState(false)
+  const [scanProgress, setScanProgress] = useState<HistoryProgress>()
+  const prepareRequested = useRef(false)
+  const scanController = useRef<AbortController | undefined>(undefined)
   const anchor = useRef<string | undefined>(undefined)
   const list = useRef<HTMLDivElement>(null)
   const current = useRef<string | undefined>(undefined)
@@ -74,7 +78,8 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
 
   const base = '/channels/' + channel.id
   const first = loading ? undefined : pages[0]
-  const latest = loading ? undefined : pages.at(-1)
+  const lastPage = loading ? undefined : pages.at(-1)
+  const latest = lastPage && { ...lastPage, ...scanProgress }
   const page = loading ? undefined : pages[pageIndex]
   const loaded = pages.flatMap(item => item.messages.map(message => message.id))
   const allMatching = selection.scope === 'matching' || selection.scope === 'channel'
@@ -86,25 +91,49 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
   const availableAuthors = latest?.authors.filter(author => !draft.authorKind || author.kind === draft.authorKind) ?? []
 
   useEffect(() => {
+    const prepare = prepareRequested.current
+    prepareRequested.current = false
     setSelection(emptySelection)
     setPreview(null)
     setPages([])
     setPageIndex(0)
     setError('')
     setBusy(false)
+    setScanning(prepare)
+    setScanProgress(undefined)
     anchor.current = undefined
     current.current = undefined
     operation.current++
     if (!channel.readable) return
     const controller = new AbortController()
+    scanController.current = prepare ? controller : undefined
     setLoading(true)
-    api<MessagePage>(base + '/views', { method: 'POST', body: { ...applied, pageSize: size }, signal: controller.signal })
-      .then(next => {
-        if (controller.signal.aborted) return
-        current.current = next.viewId
-        setPages([next])
-      }, error => { if (!controller.signal.aborted) setError(errorMessage(error)) })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    async function read() {
+      const query = { method: 'POST' as const, signal: controller.signal }
+      const next = await api<MessagePage>(base + '/views', { ...query, body: { ...applied, pageSize: size } })
+      if (controller.signal.aborted) return
+      current.current = next.viewId
+      setPages([next])
+      setLoading(false)
+      if (!prepare) return
+      let progress: HistoryProgress = next
+      setScanProgress(progress)
+      while (!controller.signal.aborted && !progress.channelComplete && progress.coverage !== 'scan_limit') {
+        progress = await api<HistoryProgress>(base + '/views/' + next.viewId + '/scan', query)
+        if (!controller.signal.aborted) setScanProgress(progress)
+      }
+      if (controller.signal.aborted) return
+      if (progress.channelComplete && progress.channelTotal) setSelection({ scope: 'channel', ids: [] })
+      else if (!progress.channelComplete) setError('This channel exceeded the scan limit. Narrow the dates or review a smaller selection.')
+    }
+    void read().catch(error => {
+      if (!controller.signal.aborted) setError(errorMessage(error))
+    }).finally(() => {
+      if (!controller.signal.aborted) {
+        setLoading(false)
+        setScanning(false)
+      }
+    })
     return () => { controller.abort(); operation.current++ }
   }, [applied, base, channel.readable, refresh, refreshToken, size])
 
@@ -125,6 +154,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
 
   function apply(event: FormEvent) {
     event.preventDefault()
+    if (scanning) return
     if (draft.start && draft.end && draft.start > draft.end) {
       setError('The start date must be on or before the end date.')
       return
@@ -136,7 +166,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
   }
 
   function clearFilters() {
-    if (!resetAllowed()) return
+    if (scanning || !resetAllowed()) return
     setLoading(true)
     setDraft(emptyDraft)
     setApplied({})
@@ -147,8 +177,23 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
     setSelection({ scope, ids: scope === 'loaded' ? loaded : [] })
   }
 
+  function prepareEntireChannel() {
+    if (!channel.readable || !canDelete || !resetAllowed()) return
+    prepareRequested.current = true
+    setLoading(true)
+    setScanning(true)
+    setDraft(emptyDraft)
+    setApplied({})
+  }
+
+  function stopScan() {
+    scanController.current?.abort()
+    setLoading(false)
+    setScanning(false)
+  }
+
   async function toggle(id: string, shift: boolean) {
-    if (!first || busy) return
+    if (!first || busy || scanning) return
     if (shift && anchor.current && anchor.current !== id) {
       const revision = operation.current
       setBusy(true)
@@ -172,7 +217,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
   }
 
   async function nextPage() {
-    if (!page || busy) return
+    if (!page || busy || scanning) return
     if (pages[pageIndex + 1]) {
       setPageIndex(pageIndex + 1)
       return
@@ -194,7 +239,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
   }
 
   async function review() {
-    if (!first || !selectedCount || busy) return
+    if (!first || !selectedCount || busy || scanning) return
     const revision = operation.current
     setBusy(true)
     setError('')
@@ -214,15 +259,16 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
     { scope: 'loaded' as const, title: 'Select loaded messages', detail: 'Only rows on pages already opened', count: loaded.length, Icon: SquareCheck, blocked: false },
     { scope: 'matching' as const, title: 'Select all matching', detail: complete ? 'All results within the reviewed search' : 'Available when this search finishes scanning',
       count: complete ? latest?.total ?? 0 : undefined, Icon: ListFilter, blocked: !complete },
-    { scope: 'channel' as const, title: 'Select entire channel', detail: latest?.channelComplete ? 'All messages, ignoring the filters' : 'Requires a full scan without date bounds',
-      count: latest?.channelComplete ? latest.channelTotal : undefined, Icon: Layers3, blocked: !latest?.channelComplete },
+    { scope: 'channel' as const, title: latest?.channelComplete ? 'Select entire channel' : 'Prepare entire channel',
+      detail: latest?.channelComplete ? 'All messages, ignoring the filters' : 'Clear filters and scan for review',
+      count: latest?.channelComplete ? latest.channelTotal : undefined, Icon: Layers3, blocked: !canDelete || !channel.readable },
   ]
 
   return <>
     <header className="page-title">
       <div><div className="eyebrow">{guildName}</div><h1>Message Manager</h1>
         <p>Browse, filter, and review channel messages.</p></div>
-      <button className="button" disabled={loading || !channel.readable} onClick={() => {
+      <button className="button" disabled={loading || scanning || !channel.readable} onClick={() => {
         if (resetAllowed()) {
           setLoading(true)
           setRefresh(value => value + 1)
@@ -245,7 +291,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
               <button className={advanced ? 'button pressed' : 'button'} type="button" aria-expanded={advanced} onClick={() => setAdvanced(value => !value)}>
                 <ListFilter size={16} /> Filters{appliedCount > 0 && <span className="filter-count">{appliedCount}</span>}<ChevronDown size={13} />
               </button>
-              <button className="button primary" type="submit" disabled={loading}>Search</button>
+              <button className="button primary" type="submit" disabled={loading || scanning}>Search</button>
             </div>
             <div className="quick-filters">
               <select aria-label="Author" value={draft.authorId} onChange={event => change('authorId', event.target.value)}>
@@ -261,7 +307,7 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
                 <option value="">Any attachment</option><option value="image">Images</option><option value="file">Files</option>
                 <option value="audio">Audio</option><option value="video">Video</option>
               </select>
-              {appliedCount > 0 && <button type="button" className="text-button" onClick={clearFilters}>Clear filters</button>}
+              {appliedCount > 0 && <button type="button" className="text-button" onClick={clearFilters} disabled={scanning}>Clear filters</button>}
             </div>
             {advanced && <div className="advanced-filters">
               <label className="field">From date<input type="date" value={draft.start} onChange={event => change('start', event.target.value)} /></label>
@@ -299,11 +345,11 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
           <footer className="pagination">
             <span>{page?.messages.length ? (page.offset + 1) + '–' + (page.offset + page.messages.length) : '0 shown'}
               {latest && ' of ' + latest.total + (complete ? '' : ' found')} <span className="loaded-count">· {loaded.length} loaded</span></span>
-            <div><button className="button" onClick={() => setPageIndex(pageIndex - 1)} disabled={!pageIndex || busy}><ArrowLeft size={15} /> Previous</button>
-              <button className="button" onClick={() => void nextPage()} disabled={!page?.cursor || busy}>
+            <div><button className="button" onClick={() => setPageIndex(pageIndex - 1)} disabled={!pageIndex || busy || scanning}><ArrowLeft size={15} /> Previous</button>
+              <button className="button" onClick={() => void nextPage()} disabled={!page?.cursor || busy || scanning}>
                 {live && !complete && page && page.offset + page.messages.length >= (latest?.total ?? 0) ? 'Scan older' : 'Next'} <ArrowRight size={15} />
               </button>
-              <label className="page-size">Rows <select aria-label="Messages per page" value={size} disabled={!channel.readable || loading || busy} onChange={event => {
+              <label className="page-size">Rows <select aria-label="Messages per page" value={size} disabled={!channel.readable || loading || busy || scanning} onChange={event => {
                 const next = pageSizes.find(value => value === Number(event.target.value))
                 if (!next || !resetAllowed()) return
                 setLoading(true)
@@ -319,20 +365,25 @@ export function MessageManager({ channel, guildName, refreshToken, showMedia, on
           <div className="panel-header"><div><h2>Selection</h2><p>Choose which messages to review.</p></div><SquareCheck size={18} /></div>
           <div className="selection-current">
             <div aria-live="polite"><strong>{integer.format(selectedCount)}</strong><span> selected</span></div>
-            <button className="text-button" onClick={() => pickScope('explicit')} disabled={!selectedCount && selection.scope === 'explicit'}>Clear</button>
+            <button className="text-button" onClick={() => pickScope('explicit')} disabled={scanning || (!selectedCount && selection.scope === 'explicit')}>Clear</button>
             <small>{scopeLabels[selection.scope]}</small>
           </div>
           <div className="scope-options" aria-label="Selection scopes">
             {scopeOptions.map(({ scope, title, detail, count, Icon, blocked }) => <button type="button" key={scope}
               className={'scope-option' + (selection.scope === scope ? ' active' : '')}
-              aria-pressed={selection.scope === scope} disabled={blocked || !count || busy || loading} onClick={() => pickScope(scope)}>
+              aria-pressed={selection.scope === scope}
+              disabled={blocked || count === 0 || (scope !== 'channel' && !count) || busy || loading || scanning}
+              onClick={() => scope === 'channel' && !latest?.channelComplete ? prepareEntireChannel() : pickScope(scope)}>
               <Icon size={17} /><span><strong>{title}</strong><small>{detail}</small></span><span className="scope-count">{count ?? '—'}</span>
             </button>)}
           </div>
           <div className="selection-actions">
             <div className="pin-note"><ShieldCheck size={15} /> Pinned messages are protected</div>
             {live && !canDelete && <p className="small muted write-note">Browsing only. Live deletion is unavailable for this channel.</p>}
-            <button className="button primary full" onClick={() => void review()} disabled={!canDelete || !selectedCount || loading || busy}>
+            {scanning && <div className="notice" role="status">Scanning whole channel · {integer.format(scanProgress?.scanned ?? 0)} checked
+              <button type="button" className="text-button" onClick={stopScan}>Cancel scan</button>
+            </div>}
+            <button className="button primary full" onClick={() => void review()} disabled={!canDelete || !selectedCount || loading || busy || scanning}>
               <Trash2 size={16} /> Preview deletion
             </button>
             <p className="shortcut-hint"><kbd>Ctrl</kbd> toggle <span>·</span> <kbd>Shift</kbd> select range</p>

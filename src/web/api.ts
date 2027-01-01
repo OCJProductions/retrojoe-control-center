@@ -11,7 +11,7 @@ export async function api<T>(path: string, options: { method?: 'POST'; body?: un
   const response = await fetch('/api/v1' + path, {
     method: options.method,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    signal: options.signal,
+    signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000),
     headers,
   })
   if (!response.ok) {

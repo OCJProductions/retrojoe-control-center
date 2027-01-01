@@ -1,19 +1,23 @@
-# RetroJoe live owner acceptance
+# RetroJoe owner handoff
 
-David accepted the 0.1.0 fixture release after testing filters, selection, preview, confirmation and navigation. His result was 11 deleted, 0 skipped, 0 failed and 0 stopped. Assignment 003 delivers 0.2.0 for local owner verification against the existing RetroJoe application.
+David accepted the 0.1.0 fixture release after testing filters, selection, preview, confirmation and navigation. The 0.2.0 dashboard connected to the live RetroJoe guild. Release 0.2.1 provides a portable Windows x64 ZIP, a double-click launcher, extended rate-limit recovery and read-only history checks for finished jobs.
 
 ## Current evidence
 
 - Automated coverage uses fixture data and an injected Discord REST double. It exercises bot and guild verification, effective permissions, embed search, completed scan requirements, immutable IDs, newly pinned and edited messages, rate-limit cancellation, uncertain responses and audit outcomes.
 - David reports that RetroJoe belongs to his server and that Message Content, Server Members and Presence intents appeared enabled in the Developer Portal. The app checks identity, membership and the Message Content flag at startup. This release uses Bot REST and does not require member/presence event subscriptions.
-- Real credential access, effective live permissions and owner acceptance remain for the local review. No real message deletion is part of development or automated tests.
+- Live read and deletion permissions were verified in the previous owner session. Future live reads depend on the current credential and Discord permissions. Developer and automated tests use fixtures or a mocked Discord transport.
+
+## Interrupted live jobs
+
+Use **Check Discord history** to review the original message IDs after an interrupted operation.
 
 ## Live owner acceptance checklist
 
-1. **Prepare the connection.** Get RetroJoe’s Application ID and copy the server ID and Palworld relay channel ID in Discord. Bring the existing token over using your trusted password manager or another approved secure channel. Start the [read-only launcher](../README.md#start-retrojoe-on-windows) and enter the token only at its local masked prompt.
+1. **Prepare the connection.** Get RetroJoe’s Application ID and copy the server ID and Palworld relay channel ID in Discord. Bring the existing token over using your trusted password manager or another approved secure channel. Start the [read-only launcher](../README.md#start-a-read-only-test-from-powershell) and enter the token only at its local masked prompt.
 2. **Verify identity and access.** Open [http://127.0.0.1:4321](http://127.0.0.1:4321) with the local dashboard key. In **Settings**, confirm RetroJoe’s displayed identity and ID, the expected server ID, the Message Content flag and live deletion disabled. Open the Palworld relay channel and compare several messages with Discord. Confirm the bot can see full content or embeds, older pages, the correct sender, and any existing pins.
 3. **Narrow the search.** Choose the actual sender type (often Webhook or Bot), then select its author. Use exact text from a genuine start/stop notification such as `server stopped`, and a date range for old traffic. Scan older until the intended range is complete if using **Select all matching**. Use individual rows for the first pass. Keep unrelated notifications out of the selection.
-4. **Enable only the relay channel.** Stop the read-only instance and [restart with the Palworld channel ID](../README.md#start-retrojoe-on-windows) as the sole `-DeleteChannelId`. Verify effective **View Channel**, **Read Message History** and **Manage Messages** access for RetroJoe in that channel. Keep other channels outside the write allowlist.
+4. **Enable the intended scope.** Stop the read-only instance and use [Open RetroJoe.cmd](<../Open RetroJoe.cmd>) for the approved server. For a single-channel test, [restart with the Palworld channel ID](../README.md#start-a-read-only-test-from-powershell) as the sole `-DeleteChannelId`. Verify **View Channel**, **Read Message History** and **Manage Messages** for RetroJoe where you intend to delete.
 5. **Review a small first operation.** Select one or a few known obsolete notifications. Open the preview and verify the channel, protected pins, number of eligible targets, and fixed IDs. Verify a pinned message appears protected where applicable. Type the channel name and explicitly confirm only if the shown targets are the intended real messages.
 6. **Verify Discord and the audit trail.** Compare the remaining channel history in Discord with the result summary and **Activity Log**. Individual 204 acknowledgements count as deleted. Bulk acknowledgements describe Discord's response for the request, with no individual receipts. Refresh and manually check any uncertain result before selecting it again. Confirm unrelated rows and pins remain present.
 7. **Proceed with historical batches.** Repeat within reviewed date and author ranges. Keep live work within 250 selected messages per preview. Use **Cancel job** to stop additional dispatch, and review any in-flight uncertainty. Return to read-only mode after the cleanup when write access is no longer needed.

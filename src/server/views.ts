@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { pageSizes } from '../shared/model.ts'
-import type { Filters, Message, MessagePage, PageSize, Selection } from '../shared/model.ts'
+import type { Filters, HistoryProgress, Message, MessagePage, PageSize, Selection } from '../shared/model.ts'
 import { matchesMessage } from '../shared/messages.ts'
 import type { DiscordProvider } from './provider.ts'
 
@@ -32,6 +32,7 @@ interface View {
   limited: boolean
   channelComplete: boolean
   cursors: Map<string, { offset: number; pending?: Promise<MessagePage> }>
+  pendingScan?: Promise<void>
 }
 
 export class HistoryViews {
@@ -132,6 +133,22 @@ export class HistoryViews {
     }
   }
 
+  async scanWholeChannel(view: View): Promise<HistoryProgress> {
+    if (Object.values(view.filters).some(value => value !== undefined)) {
+      throw new RequestError(409, 'Open the channel without filters to scan its entire history.')
+    }
+    await this.scan(view, view.matching.length)
+    return this.progress(view)
+  }
+
+  private progress(view: View): HistoryProgress {
+    return {
+      total: view.matching.length, channelTotal: view.all.length, scanned: view.seen.size,
+      channelComplete: view.channelComplete,
+      coverage: this.scanLimit === undefined ? 'complete_fixture' : view.complete ? 'complete' : view.limited ? 'scan_limit' : 'partial',
+    }
+  }
+
   private page(view: View, offset: number): MessagePage {
     const messages = view.matching.slice(offset, offset + view.size)
     for (const message of messages) view.loaded.add(message.id)
@@ -142,13 +159,17 @@ export class HistoryViews {
       viewId: view.id, offset, messages, cursor,
       authors: [...new Map(view.all.map(message => [message.author.id, message.author])).values()]
         .sort((left, right) => left.name.localeCompare(right.name)),
-      total: view.matching.length, channelTotal: view.all.length, cutoff: view.cutoff, scanned: view.seen.size,
-      channelComplete: view.channelComplete,
-      coverage: this.scanLimit === undefined ? 'complete_fixture' : view.complete ? 'complete' : view.limited ? 'scan_limit' : 'partial',
+      cutoff: view.cutoff, ...this.progress(view),
     }
   }
 
-  private async scan(view: View, offset: number) {
+  private scan(view: View, offset: number) {
+    const run = (view.pendingScan ?? Promise.resolve()).then(() => this.readPages(view, offset))
+    view.pendingScan = run.catch(() => {})
+    return run
+  }
+
+  private async readPages(view: View, offset: number) {
     const live = this.scanLimit !== undefined
     const maximum = this.scanLimit ?? 5000
     const lower = live ? view.filters.after : undefined

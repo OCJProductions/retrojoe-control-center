@@ -6,7 +6,7 @@ import { fixtureMessages, guilds } from './fixtures.ts'
 export interface DiscordProvider {
   catalog(): Promise<Guild[]>
   history(channel: string, before?: string, limit?: number): Promise<{ messages: Message[]; next?: string }>
-  find(channel: string, id: string): Promise<Message | undefined>
+  find(channel: string, id: string, signal?: AbortSignal): Promise<Message | undefined>
 }
 
 export interface DeleteResult {

@@ -11,6 +11,8 @@ export type LiveConfig = BaseConfig & {
   botId: string
   guildId: string
   deleteChannels: ReadonlySet<string>
+  guildDeletion: boolean
+  desktop: boolean
   scanLimit: number
 }
 export type Config = (BaseConfig & { provider: 'fixture' }) | LiveConfig
@@ -32,12 +34,16 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const guildId = env.JOE_DISCORD_GUILD_ID
   if (!isDiscordId(botId) || !isDiscordId(guildId)) throw new Error('Set JOE_DISCORD_BOT_ID and JOE_DISCORD_GUILD_ID to the approved Discord IDs.')
   const writeMode = env.JOE_DISCORD_WRITE_MODE ?? 'disabled'
-  if (writeMode !== 'disabled' && writeMode !== 'owner-confirmed') throw new Error('Invalid JOE_DISCORD_WRITE_MODE.')
+  const guildDeletion = writeMode === 'owner-confirmed-guild'
+  if (writeMode !== 'disabled' && writeMode !== 'owner-confirmed' && !guildDeletion) throw new Error('Invalid JOE_DISCORD_WRITE_MODE.')
   const channels = (env.JOE_DISCORD_DELETE_CHANNELS ?? '').split(',').map(id => id.trim()).filter(Boolean)
   if (!channels.every(isDiscordId) || (writeMode === 'owner-confirmed' && !channels.length)) {
     throw new Error('Live deletion requires an explicit JOE_DISCORD_DELETE_CHANNELS allowlist.')
   }
   const scanLimit = Number(env.JOE_DISCORD_SCAN_LIMIT ?? '5000')
   if (!Number.isInteger(scanLimit) || scanLimit < 100 || scanLimit > 20000) throw new Error('JOE_DISCORD_SCAN_LIMIT must be an integer from 100 to 20000.')
-  return { ...base, provider, botId, guildId, scanLimit, deleteChannels: new Set(writeMode === 'owner-confirmed' ? channels : []) }
+  return {
+    ...base, provider, botId, guildId, scanLimit, guildDeletion, desktop: env.JOE_DESKTOP === '1',
+    deleteChannels: new Set(writeMode === 'owner-confirmed' ? channels : []),
+  }
 }

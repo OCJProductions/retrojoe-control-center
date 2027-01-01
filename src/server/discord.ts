@@ -1,4 +1,6 @@
-import { DiscordAPIError, HTTPError, RateLimitError, RequestMethod, REST } from '@discordjs/rest'
+import { DefaultRestOptions, DiscordAPIError, HTTPError, RateLimitError, RequestMethod, REST } from '@discordjs/rest'
+import type { RESTOptions } from '@discordjs/rest'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Attachment, Channel, Guild, Message, Status } from '../shared/model.ts'
 import { safeDiscordMedia } from '../shared/messages.ts'
@@ -18,10 +20,15 @@ export const discordEpoch = 1420070400000
 
 type Route = `/${string}`
 type Method = 'GET' | 'DELETE' | 'POST'
+interface DiscordRequestOptions {
+  query?: URLSearchParams
+  body?: unknown
+  reason?: string
+  signal?: AbortSignal
+  sendBefore?: number
+}
 export interface DiscordTransport {
-  request<T>(method: Method, route: Route, options?: {
-    query?: URLSearchParams; body?: unknown; reason?: string; signal?: AbortSignal
-  }): Promise<T>
+  request<T>(method: Method, route: Route, options?: DiscordRequestOptions): Promise<T>
 }
 
 export class DiscordFailure extends Error {
@@ -36,36 +43,83 @@ export class DiscordFailure extends Error {
   }
 }
 
-export function botTransport(token: string): DiscordTransport {
+export class DiscordNotSent extends Error {}
+
+function cooldown(...values: unknown[]) {
+  return Math.max(250, ...values.filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0).map(Math.ceil))
+}
+
+export function botTransport(token: string, makeRequest: RESTOptions['makeRequest'] = DefaultRestOptions.makeRequest): DiscordTransport {
   if (!/^[A-Za-z0-9_.-]{35,250}$/.test(token)) throw new Error('Enter the existing RetroJoe bot token in the local prompt.')
+  const active = new AsyncLocalStorage<{ key: string; rateLimited?: boolean; remoteWait?: number; sendBefore?: number }>()
+  let globalUntil = 0
+  const routeUntil = new Map<string, number>()
+  function remaining(key: string) {
+    const now = Date.now()
+    for (const [route, until] of routeUntil) if (until <= now) routeUntil.delete(route)
+    return Math.max(globalUntil, routeUntil.get(key) ?? 0) - now
+  }
   const rest = new REST({
     version: '10', timeout: 10_000, retries: 0,
-    globalRequestsPerSecond: 5, rejectOnRateLimit: () => true,
+    globalRequestsPerSecond: 5,
+    // Let the SDK pace short, known bucket waits before the first request.
+    // A real HTTP 429 is handed back to the worker for a guarded retry.
+    rejectOnRateLimit: data => Boolean(active.getStore()?.rateLimited) || cooldown(data.retryAfter, data.timeToReset) > 5_000,
+    async makeRequest(url, init) {
+      const context = active.getStore()
+      if (init.signal?.aborted) throw new DiscordNotSent()
+      if (context) {
+        const wait = remaining(context.key)
+        if (wait > 0) throw new DiscordFailure(429, undefined, wait)
+      }
+      if (context?.sendBefore && Date.now() >= context.sendBefore) {
+        throw new DiscordFailure(429, undefined, 1_000)
+      }
+      const response = await makeRequest(url, init)
+      if (context && response.status === 429) {
+        context.rateLimited = true
+        const headerDelay = Number(response.headers.get('retry-after')) * 1000
+        const body = await response.json().catch(() => undefined) as { retry_after?: number; global?: boolean } | undefined
+        const bodyDelay = typeof body?.retry_after === 'number' ? body.retry_after * 1000 : 0
+        context.remoteWait = cooldown(headerDelay, bodyDelay, (!headerDelay && !bodyDelay) ? 1000 : 0)
+        const until = Date.now() + context.remoteWait
+        if (body?.global === true || response.headers.has('x-ratelimit-global') || response.headers.get('x-ratelimit-scope') === 'global') {
+          globalUntil = Math.max(globalUntil, until)
+        } else {
+          routeUntil.set(context.key, Math.max(routeUntil.get(context.key) ?? 0, until))
+        }
+      }
+      return response
+    },
   }).setToken(token)
   return {
-    async request<T>(method: Method, route: Route, options?: {
-      query?: URLSearchParams; body?: unknown; reason?: string; signal?: AbortSignal
-    }) {
-      try {
-        if (method === 'GET') return await rest.get(route, options) as T
-        const response = await rest.queueRequest({
-          ...options, fullRoute: route, method: method === 'DELETE' ? RequestMethod.Delete : RequestMethod.Post,
-        })
-        if (response.status !== 204) throw new DiscordFailure(response.status)
-        return undefined as T
-      } catch (error) {
-        if (error instanceof DiscordFailure) throw error
-        if (error instanceof RateLimitError) {
-          throw new DiscordFailure(429, undefined, Math.max(250, error.retryAfter || 0, error.timeToReset || 0, error.sublimitTimeout || 0))
+    async request<T>(method: Method, route: Route, options?: DiscordRequestOptions) {
+      const { sendBefore, ...requestOptions } = options ?? {}
+      const key = method + ':' + route.replace(/\/messages\/\d+$/, '/messages/:id')
+      return active.run({ key, sendBefore }, async () => {
+        try {
+          const wait = remaining(key)
+          if (wait > 0) throw new DiscordFailure(429, undefined, wait)
+          if (method === 'GET') return await rest.get(route, requestOptions) as T
+          const response = await rest.queueRequest({
+            ...requestOptions, fullRoute: route, method: method === 'DELETE' ? RequestMethod.Delete : RequestMethod.Post,
+          })
+          if (response.status !== 204) throw new DiscordFailure(response.status)
+          return undefined as T
+        } catch (error) {
+          if (error instanceof DiscordFailure || error instanceof DiscordNotSent) throw error
+          if (error instanceof RateLimitError) {
+            throw new DiscordFailure(429, undefined, cooldown(active.getStore()?.remoteWait, error.retryAfter, error.timeToReset, error.sublimitTimeout))
+          }
+          if (error instanceof DiscordAPIError) {
+            const retry = error.status === 429 && error.rawError && typeof error.rawError === 'object' && 'retry_after' in error.rawError
+              ? Number(error.rawError.retry_after) * 1000 : undefined
+            throw new DiscordFailure(error.status, Number(error.code), Number.isFinite(retry) ? retry : undefined)
+          }
+          if (error instanceof HTTPError) throw new DiscordFailure(error.status)
+          throw new DiscordFailure(0)
         }
-        if (error instanceof DiscordAPIError) {
-          const retry = error.status === 429 && error.rawError && typeof error.rawError === 'object' && 'retry_after' in error.rawError
-            ? Number(error.rawError.retry_after) * 1000 : undefined
-          throw new DiscordFailure(error.status, Number(error.code), Number.isFinite(retry) ? retry : undefined)
-        }
-        if (error instanceof HTTPError) throw new DiscordFailure(error.status)
-        throw new DiscordFailure(0)
-      }
+      })
     },
   }
 }
@@ -93,7 +147,7 @@ export interface LiveDiscordProvider extends DiscordProvider {
   readonly scanLimit: number
   readonly deleteEnabled: boolean
   authorize(channel: string, write?: boolean, signal?: AbortSignal): Promise<Channel>
-  pins(channel: string): Promise<Set<string>>
+  pins(channel: string, signal?: AbortSignal): Promise<Set<string>>
   dispatch(channel: string, ids: string[], jobId: string, signal: AbortSignal): Promise<void>
 }
 
@@ -178,7 +232,7 @@ export async function connectRetroJoe(config: LiveConfig, transport: DiscordTran
       try {
         return await transport.request<T>('GET', route, { query, signal })
       } catch (error) {
-        if (!(error instanceof DiscordFailure) || error.status !== 429 || attempt >= 2 || (error.wait ?? 1000) > 10_000) throw error
+        if (signal || !(error instanceof DiscordFailure) || error.status !== 429 || attempt >= 2 || (error.wait ?? 1000) > 10_000) throw error
         await delay(error.wait ?? 1000, undefined, { signal })
       }
     }
@@ -200,6 +254,8 @@ export async function connectRetroJoe(config: LiveConfig, transport: DiscordTran
   }
   let bot: LiveDiscordProvider['bot']
   let lastContentCheck = 0
+  const grants = new Map<string, number>()
+  const inWriteScope = (channelId: string) => config.guildDeletion || config.deleteChannels.has(channelId)
   try {
     const user = await get<RawUser>('/users/@me')
     if (!user.bot || user.id !== config.botId) throw new RequestError(403, 'The credential does not match the configured RetroJoe bot ID.')
@@ -219,13 +275,16 @@ export async function connectRetroJoe(config: LiveConfig, transport: DiscordTran
       description: raw.topic || (readable ? 'Discord channel history' : 'History is unavailable to RetroJoe in this channel.'),
       kind: isThread(raw.type) ? 'thread' : isVoice(raw.type) ? 'voice' : raw.type === 5 ? 'announcement' : raw.type === 15 || raw.type === 16 ? 'forum' : 'text',
       readable,
-      deletable: readable && bot.messageContent && config.deleteChannels.has(raw.id) && has(bits, MANAGE_MESSAGES)
+      deletable: readable && bot.messageContent && inWriteScope(raw.id) && has(bits, MANAGE_MESSAGES)
         && !raw.thread_metadata?.archived && !raw.thread_metadata?.locked,
     }
   }
 
   async function authorize(channel: string, write = false, signal?: AbortSignal): Promise<Channel> {
-    if (write && !config.deleteChannels.has(channel)) throw new RequestError(403, 'This channel is outside the live deletion allowlist.')
+    if (write) {
+      grants.delete(channel)
+      if (!inWriteScope(channel)) throw new RequestError(403, 'This channel is outside the live deletion scope.')
+    }
     if (write && Date.now() - lastContentCheck > 15_000) {
       const application = await get<{ id: string; flags?: number }>('/oauth2/applications/@me', undefined, signal)
       if (application.id !== bot.id || !((application.flags ?? 0) & CONTENT_FLAGS)) {
@@ -249,12 +308,13 @@ export async function connectRetroJoe(config: LiveConfig, transport: DiscordTran
     }
     const result = card(raw, isThread(raw.type) ? 'OPENED THREADS' : 'OPENED CHANNELS', bits)
     if (!result.readable) throw new RequestError(403, 'RetroJoe cannot read this channel’s history.')
-    if (write && !result.deletable) throw new RequestError(403, 'RetroJoe needs Message Content and effective Manage Messages permission in an unlocked, allowlisted channel.')
+    if (write && !result.deletable) throw new RequestError(403, 'RetroJoe needs Message Content and effective Manage Messages permission in an unlocked channel in the approved scope.')
+    if (write) grants.set(channel, Date.now() + 90_000)
     return result
   }
 
   return {
-    mode: 'discord', bot, scanLimit: config.scanLimit, deleteEnabled: Boolean(bot.messageContent && config.deleteChannels.size),
+    mode: 'discord', bot, scanLimit: config.scanLimit, deleteEnabled: Boolean(bot.messageContent && (config.guildDeletion || config.deleteChannels.size)),
     authorize,
     async catalog(): Promise<Guild[]> {
       const { guild, member } = await guildContext()
@@ -290,24 +350,24 @@ export async function connectRetroJoe(config: LiveConfig, transport: DiscordTran
       const messages = rows.map(raw => normalizeMessage(raw, channel))
       return { messages, next: rows.length === limit ? messages.at(-1)?.id : undefined }
     },
-    async find(channel, id) {
+    async find(channel, id, signal) {
       if (!isDiscordId(id)) throw new RequestError(400, 'Invalid Discord message ID.')
       try {
-        const raw = await get<RawMessage>(channelPath(channel, '/messages/' + id))
-        if (raw.id !== id) throw new DiscordFailure(502)
+        const raw = await get<RawMessage>(channelPath(channel, '/messages/' + id), undefined, signal)
+        if (raw.id !== id || raw.channel_id !== channel) throw new DiscordFailure(502)
         return normalizeMessage(raw, channel)
       } catch (error) {
         if (unknownMessage(error)) return undefined
         throw error
       }
     },
-    async pins(channel) {
+    async pins(channel, signal) {
       const ids = new Set<string>()
       let before: string | undefined
       for (let pageIndex = 0; pageIndex < 25; pageIndex++) {
         const query = new URLSearchParams({ limit: '50' })
         if (before) query.set('before', before)
-        const page = await get<{ items: { pinned_at: string; message: RawMessage }[]; has_more: boolean }>(channelPath(channel, '/messages/pins'), query)
+        const page = await get<{ items: { pinned_at: string; message: RawMessage }[]; has_more: boolean }>(channelPath(channel, '/messages/pins'), query, signal)
         for (const item of page.items) {
           if (item.message.channel_id !== channel || !isDiscordId(item.message.id)) throw new DiscordFailure(502)
           ids.add(item.message.id)
@@ -320,16 +380,19 @@ export async function connectRetroJoe(config: LiveConfig, transport: DiscordTran
       throw new RequestError(409, 'Discord’s pinned-message list could not be verified.')
     },
     async dispatch(channel, ids, jobId, signal) {
-      if (!bot.messageContent || !config.deleteChannels.has(channel) ||
+      const authorizedUntil = grants.get(channel) ?? 0
+      grants.delete(channel)
+      if (!bot.messageContent || !inWriteScope(channel) || Date.now() >= authorizedUntil ||
         !ids.length || ids.length > 100 || new Set(ids).size !== ids.length || !ids.every(isDiscordId)) {
         throw new RequestError(403, 'This live delete request falls outside the approved scope.')
       }
-      signal.throwIfAborted()
+      if (signal.aborted) throw new DiscordNotSent()
+      const sendBefore = Math.min(authorizedUntil, Date.now() + 6_000)
       if (ids.length === 1) {
-        await transport.request('DELETE', channelPath(channel, '/messages/' + ids[0]), { signal })
+        await transport.request('DELETE', channelPath(channel, '/messages/' + ids[0]), { signal, sendBefore })
       } else {
         await transport.request('POST', channelPath(channel, '/messages/bulk-delete'), {
-          body: { messages: ids }, reason: 'RetroJoe Control Center job ' + jobId, signal,
+          body: { messages: ids }, reason: 'RetroJoe Control Center job ' + jobId, signal, sendBefore,
         })
       }
     },

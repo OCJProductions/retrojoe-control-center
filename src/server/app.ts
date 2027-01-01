@@ -64,6 +64,7 @@ export async function createApp(config: Config, options: Options) {
     throw error
   }
   const live = provider.mode === 'discord' ? provider : undefined
+  const desktop = config.provider === 'discord' && config.desktop
   const auth = ownerAuth(db, options.accessKey, Boolean(live))
   const views = new HistoryViews(provider, live?.scanLimit, live ? id => live.authorize(id) : undefined)
   const hosts = new Set([config.host + ':' + config.port, 'localhost:' + config.port])
@@ -118,10 +119,10 @@ export async function createApp(config: Config, options: Options) {
   })
 
   const status: Status = { mode: provider.mode, version, liveDiscord: Boolean(live), database: 'ready', worker: 'ready',
-    bot: live?.bot, deleteEnabled: live?.deleteEnabled }
+    bot: live?.bot, deleteEnabled: live?.deleteEnabled, desktop }
   app.get('/api/health', async () => {
     db.prepare('SELECT 1').get()
-    return { status: 'ok', mode: status.mode, version }
+    return { status: 'ok', mode: status.mode, version, desktop }
   })
   app.get('/api/v1/session', async request => {
     const owner = auth.session(request)
@@ -130,6 +131,20 @@ export async function createApp(config: Config, options: Options) {
   app.post<{ Body: { key: string } }>('/api/v1/session', { schema: { body: schema({ key: text(128) }) } },
     async (request, reply) => ({ ...await auth.login(request, reply, request.body.key), mode: status.mode }))
   app.post('/api/v1/logout', async (request, reply) => auth.logout(reply, auth.require(request, true)))
+  if (desktop) {
+    app.post<{ Body: { key: string } }>('/api/v1/desktop/ticket',
+      { schema: { body: schema({ key: text(128) }) } },
+      async request => ({ ticket: await auth.desktopTicket(request.body.key) }))
+    app.post<{ Body: { ticket: string } }>('/api/v1/desktop/open',
+      { schema: { body: schema({ ticket: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } }) } },
+      async (request, reply) => ({ ...auth.openFromDesktop(request, reply, request.body.ticket), mode: status.mode }))
+    app.post('/api/v1/desktop/stop', async (request, reply) => {
+      auth.require(request, true)
+      jobs.prepareToStop()
+      reply.raw.once('finish', () => { void app.close() })
+      return { stopped: true }
+    })
+  }
   app.get('/api/v1/status', async request => {
     auth.require(request)
     return status
@@ -155,6 +170,12 @@ export async function createApp(config: Config, options: Options) {
       if (query.before) query.before = new Date(query.before).toISOString()
       if (query.after && query.before && query.after >= query.before) throw new RequestError(400, 'Choose a valid date range.')
       return views.open(owner.id, channel.id, query, pageSize)
+    })
+  app.post<{ Params: { channel: string; view: string } }>('/api/v1/channels/:channel/views/:view/scan',
+    { schema: { params: schema({ channel: identifier, view: uuid }) } }, async request => {
+      const owner = auth.require(request, true)
+      const channel = await channelFor(request.params.channel)
+      return views.scanWholeChannel(views.require(owner.id, request.params.view, channel.id))
     })
   app.get<{ Params: { channel: string }; Querystring: { view: string; cursor: string } }>('/api/v1/channels/:channel/messages',
     { schema: { params: channelParams, querystring: schema({ view: uuid, cursor: uuid }) } }, async request => {
@@ -196,6 +217,10 @@ export async function createApp(config: Config, options: Options) {
   app.post<{ Params: { id: string } }>('/api/v1/jobs/:id/cancel', { schema: { params: jobParams } }, async request => {
     auth.require(request, true)
     return jobs.cancel(request.params.id)
+  })
+  app.post<{ Params: { id: string } }>('/api/v1/jobs/:id/reconcile', { schema: { params: jobParams } }, async (request, reply) => {
+    const owner = auth.require(request, true)
+    return reply.code(202).send(jobs.reconcile(owner, request.params.id))
   })
   app.get<{ Params: { id: string } }>('/api/v1/jobs/:id/events', { schema: { params: jobParams } }, async (request, reply) => {
     const owner = auth.require(request)

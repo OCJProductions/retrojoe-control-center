@@ -65,8 +65,8 @@ export function PreviewDialog({ preview, onClose, onJob }: { preview: Preview; o
       {preview.sample.length > 0 && <ul className="preview-sample" aria-label="Sample of reviewed messages">
         {preview.sample.map(message => <li key={message.id}>{message.pinned && <ShieldCheck size={14} />}<span>{message.content}</span></li>)}
       </ul>}
-      {!!preview.targetIds?.length && <details className="manifest"><summary>Review fixed Discord message IDs</summary>
-        <ul>{preview.targetIds.map(id => <li key={id}><code>{id}</code></li>)}</ul>
+      {!!preview.targetIds?.length && <details className="manifest"><summary>Review all {preview.targetIds.length} fixed Discord message IDs</summary>
+        <textarea aria-label="Fixed Discord message IDs" className="manifest-ids" value={preview.targetIds.join('\n')} readOnly rows={5} />
       </details>}
       {preview.challenge && <label className="field">Type <strong>{preview.challenge}</strong> to confirm
         <input autoComplete="off" value={challenge} onChange={event => setChallenge(event.target.value)} />
@@ -90,47 +90,50 @@ export function JobPanel({ initial, onFinished, onClose }: { initial: Job; onFin
   const [stream, setStream] = useState('Connecting')
   const [error, setError] = useState('')
   const [cancelling, setCancelling] = useState(false)
+  const [requestingCheck, setRequestingCheck] = useState(false)
+  const [now, setNow] = useState(Date.now)
   const current = useRef(initial)
   const finish = useRef(onFinished)
-  const streamRef = useRef<EventSource | null>(null)
   finish.current = onFinished
 
+  function accept(next: Job) {
+    if (next.revision <= current.current.revision) return
+    const justFinished = !isTerminal(current.current.state) && isTerminal(next.state)
+    current.current = next
+    setJob(next)
+    if (justFinished) finish.current()
+  }
+  const watching = !isTerminal(job.state) || job.reconciliation?.state === 'checking'
   useEffect(() => {
-    if (isTerminal(initial.state)) return
+    if (!watching) return
+    const controller = new AbortController()
     const source = new EventSource('/api/v1/jobs/' + initial.id + '/events')
-    streamRef.current = source
-    function update(value: Job) {
-      if (value.revision < current.current.revision || (isTerminal(current.current.state) && value.revision === current.current.revision)) return
-      current.current = value
-      setJob(value)
-      if (isTerminal(value.state)) {
-        source.close()
-        finish.current()
+    source.onopen = () => setStream('Live progress')
+    source.addEventListener('job', event => accept(JSON.parse(event.data) as Job))
+    source.onerror = () => setStream('Reconnecting')
+    let polling = false
+    async function refresh() {
+      if (polling) return
+      polling = true
+      try {
+        accept(await api<Job>('/jobs/' + initial.id, { signal: controller.signal }))
+        if (source.readyState !== EventSource.OPEN) setStream('Polling progress')
+      } catch {
+        if (!controller.signal.aborted) setStream('Disconnected · retrying')
+      } finally {
+        polling = false
       }
     }
-    source.onopen = () => setStream('Live progress')
-    source.addEventListener('job', event => update(JSON.parse(event.data) as Job))
-    source.onerror = () => setStream('Reconnecting')
-    const poll = setInterval(() => {
-      if (!isTerminal(current.current.state) && source.readyState !== EventSource.OPEN) {
-        void api<Job>('/jobs/' + initial.id).then(update, () => {})
-      }
-    }, 1_500)
-    return () => { source.close(); streamRef.current = null; clearInterval(poll) }
-  }, [initial])
+    void refresh()
+    const poll = setInterval(() => { setNow(Date.now()); void refresh() }, 1_500)
+    return () => { controller.abort(); source.close(); clearInterval(poll) }
+  }, [initial.id, watching])
 
   async function cancel() {
     setCancelling(true)
+    setError('')
     try {
-      const next = await api<Job>('/jobs/' + job.id + '/cancel', { method: 'POST' })
-      if (next.revision > current.current.revision) {
-        current.current = next
-        setJob(next)
-        if (isTerminal(next.state)) {
-          streamRef.current?.close()
-          finish.current()
-        }
-      }
+      accept(await api<Job>('/jobs/' + job.id + '/cancel', { method: 'POST' }))
     } catch (error) {
       setError(errorMessage(error))
     } finally {
@@ -138,8 +141,22 @@ export function JobPanel({ initial, onFinished, onClose }: { initial: Job; onFin
     }
   }
 
+  async function checkHistory() {
+    setRequestingCheck(true)
+    setError('')
+    try {
+      accept(await api<Job>('/jobs/' + job.id + '/reconcile', { method: 'POST' }))
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally {
+      setRequestingCheck(false)
+    }
+  }
+
   const terminal = isTerminal(job.state)
   const live = job.mode === 'discord'
+  const check = job.reconciliation
+  const retryAt = job.retryAt ?? check?.retryAt
   const processed = job.deleted + job.failed + job.skipped + job.cancelled + (job.bulkAcknowledged ?? 0) + (job.uncertain ?? 0)
   const Icon = terminal ? (job.state === 'completed' ? CheckCircle2 : CircleAlert) : job.state === 'rate_limited' ? Clock3 : LoaderCircle
   return <section className="panel job-panel" aria-label={live ? 'Discord job progress' : 'Fixture job progress'}>
@@ -150,6 +167,8 @@ export function JobPanel({ initial, onFinished, onClose }: { initial: Job; onFin
       <div className="job-state" role="status"><Icon size={17} />{!live && job.state === 'rate_limited' ? 'Waiting on simulated rate limit' : jobLabels[job.state]}</div>
       <progress max={job.total || 1} value={processed} aria-label="Messages processed" />
       <p className="muted small">{processed} of {job.total} accounted for</p>
+      {retryAt && <p className="notice small">Discord requested a pause. {now < retryAt
+        ? 'Next check in ' + Math.ceil((retryAt - now) / 1000) + 's.' : 'Rechecking when the connection is ready.'}</p>}
       <dl className="job-counts">
         <div><dt>Deleted</dt><dd>{job.deleted}</dd></div>
         <div><dt>Skipped</dt><dd>{job.skipped}</dd></div>
@@ -165,6 +184,17 @@ export function JobPanel({ initial, onFinished, onClose }: { initial: Job; onFin
         <ul>{job.failureDetails.map(item => <li key={item.id}>{item.reason} <code>{item.id}</code></li>)}</ul>
       </details>}
       {!terminal && <button className="button full" onClick={() => void cancel()} disabled={cancelling || job.state === 'cancelling'}>Cancel job</button>}
+      {live && terminal && <div className="history-check">
+        <button className="button full" disabled={requestingCheck || check?.state === 'checking'} onClick={() => void checkHistory()}>
+          {check?.state === 'checking' || requestingCheck ? 'Checking Discord history…' : 'Check Discord history'}
+        </button>
+        {check && <div className="small" role="status">
+          <p>{check.present} present · {check.absent} absent · {job.total - check.checked} unchecked</p>
+          {check.state === 'checking' && <p className="muted">{stream}</p>}
+          {check.state !== 'checking' && <p className="muted">Last checked {formatTime(new Date(check.at).toISOString())}</p>}
+          <p className="muted">{check.note ?? 'Presence is based on the fixed target IDs. An absent message may have been removed by another action.'}</p>
+        </div>}
+      </div>}
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   </section>
